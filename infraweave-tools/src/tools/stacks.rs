@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fmt::Write;
 
 use super::archive_diff;
-use super::common::{latest_by_semver, opt_str, track};
+use super::common::{canonical_id, latest_by_semver, no_such_published, opt_str, track};
 use crate::{Tool, ToolContext, ToolDef};
 
 pub struct ListStacks;
@@ -96,7 +96,8 @@ impl Tool for DescribeStack {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let stack = opt_str(&args, "stack").context("`stack` is required")?;
+        let stack = canonical_id(opt_str(&args, "stack").context("`stack` is required")?);
+        let stack = stack.as_str();
         let track = track(&args, ctx)?;
 
         let resp: ModuleResp = if let Some(v) = opt_str(&args, "version") {
@@ -111,7 +112,14 @@ impl Tool for DescribeStack {
                     .get_json(&format!("/api/v1/stacks/versions/{track}/{stack}"))
                     .await?,
             )?;
-            latest_by_semver(versions, |s| &s.version).context("stack has no published versions")?
+            match latest_by_semver(versions, |s| &s.version) {
+                Some(latest) => latest,
+                None => {
+                    return Err(
+                        no_such_published(ctx, "/api/v1/stacks", stack, &track, "stack").await,
+                    )
+                }
+            }
         };
 
         let mut out = format!(
@@ -209,7 +217,8 @@ impl Tool for DiffStackVersions {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let stack = opt_str(&args, "stack").context("`stack` is required")?;
+        let stack = canonical_id(opt_str(&args, "stack").context("`stack` is required")?);
+        let stack = stack.as_str();
         let previous_version =
             opt_str(&args, "previous_version").context("`previous_version` is required")?;
         let version = opt_str(&args, "version").context("`version` is required")?;

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fmt::Write;
 
 use super::archive_diff;
-use super::common::{latest_by_semver, opt_str, track};
+use super::common::{canonical_id, latest_by_semver, no_such_published, opt_str, track};
 use crate::{Tool, ToolContext, ToolDef};
 
 pub struct ListModules;
@@ -67,10 +67,11 @@ impl Tool for ListModules {
             } else {
                 m.description.as_str()
             };
+            // Id first: every other tool takes the id, and callers pass back what leads.
             let _ = writeln!(
                 out,
-                "- **{}** `{}` (track: {}, version: {}) - {}",
-                m.module_name, m.module, m.track, m.version, desc
+                "- `{}` (name: {}, track: {}, version: {}) - {}",
+                m.module, m.module_name, m.track, m.version, desc
             );
         }
         Ok(out)
@@ -100,9 +101,7 @@ impl Tool for DescribeModule {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let module = opt_str(&args, "module")
-            .context("`module` is required")?
-            .to_string();
+        let module = canonical_id(opt_str(&args, "module").context("`module` is required")?);
         let track = track(&args, ctx)?;
 
         let module_resp: ModuleResp = if let Some(v) = opt_str(&args, "version") {
@@ -117,8 +116,19 @@ impl Tool for DescribeModule {
                     .get_json(&format!("/api/v1/modules/versions/{track}/{module}"))
                     .await?,
             )?;
-            latest_by_semver(versions, |m| &m.version)
-                .context("module has no published versions")?
+            match latest_by_semver(versions, |m| &m.version) {
+                Some(latest) => latest,
+                None => {
+                    return Err(no_such_published(
+                        ctx,
+                        "/api/v1/modules",
+                        &module,
+                        &track,
+                        "module",
+                    )
+                    .await)
+                }
+            }
         };
 
         Ok(render_module(&module_resp))
@@ -153,7 +163,8 @@ impl Tool for DiffModuleVersions {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let module = opt_str(&args, "module").context("`module` is required")?;
+        let module = canonical_id(opt_str(&args, "module").context("`module` is required")?);
+        let module = module.as_str();
         let previous_version =
             opt_str(&args, "previous_version").context("`previous_version` is required")?;
         let version = opt_str(&args, "version").context("`version` is required")?;

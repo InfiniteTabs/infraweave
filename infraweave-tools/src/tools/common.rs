@@ -149,6 +149,64 @@ pub fn utc_timestamp(epoch_ms: u128) -> String {
     )
 }
 
+/// Callers pass the display name a listing shows as often as the id; the API knows only the id.
+pub fn canonical_id(given: &str) -> String {
+    given.trim().to_lowercase()
+}
+
+/// The error for a lookup that found nothing, naming the near misses the catalog does have.
+pub async fn no_such_published(
+    ctx: &ToolContext,
+    listing_path: &str,
+    given: &str,
+    track: &str,
+    kind: &str,
+) -> anyhow::Error {
+    let wanted = canonical_id(given);
+    let entries: Vec<env_defs::ModuleResp> = match ctx.api.get_json(listing_path).await {
+        Ok(value) => serde_json::from_value(value).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    let mut near: Vec<String> = entries
+        .iter()
+        .filter(|entry| {
+            let id = entry.module.to_lowercase();
+            let name = entry.module_name.to_lowercase();
+            id.contains(&wanted)
+                || wanted.contains(&id)
+                || name.contains(&wanted)
+                || wanted.contains(&name)
+        })
+        .map(|entry| format!("`{}` on track `{}`", entry.module, entry.track))
+        .collect();
+    near.sort();
+    near.dedup();
+
+    if near.is_empty() {
+        let mut available: Vec<String> = entries
+            .iter()
+            .map(|entry| format!("`{}`", entry.module))
+            .collect();
+        available.sort();
+        available.dedup();
+        return anyhow!(
+            "no {kind} `{given}` is published on track `{track}`. The catalog has: {}",
+            if available.is_empty() {
+                "nothing".to_string()
+            } else {
+                available.join(", ")
+            }
+        );
+    }
+
+    anyhow!(
+        "no {kind} `{given}` is published on track `{track}`. Did you mean {}? Use the \
+         backticked id from a listing, not the display name.",
+        near.join(", ")
+    )
+}
+
 pub fn latest_by_semver<T, F>(items: Vec<T>, version: F) -> Option<T>
 where
     F: Fn(&T) -> &str,
