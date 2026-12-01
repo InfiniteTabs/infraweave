@@ -36,7 +36,10 @@ env_azure_direct = { path = "../env_azure_direct" }
 env_defs = { path = "../defs" }
 http_client = { path = "../http_client" }
 env_utils = { path = "../utils" }
+stack-compose = { path = "../stack-compose" }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 mockall = { workspace = true }
+tempfile = { workspace = true }
+zip = { workspace = true }

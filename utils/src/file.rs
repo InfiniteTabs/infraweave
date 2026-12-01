@@ -250,6 +250,30 @@ pub fn read_tf_directory(directory: &Path) -> io::Result<String> {
     Ok(combined_contents)
 }
 
+/// Unlike [`read_tf_directory`], keeps files apart so a diagnostic can name its file. Only the top
+/// level is read: subdirectories hold vendored modules.
+pub fn read_tf_files(directory: &Path) -> io::Result<Vec<(String, String)>> {
+    let mut files = Vec::new();
+
+    for entry in WalkDir::new(directory)
+        .max_depth(1)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|ext| ext == "tf"))
+    {
+        let name = entry
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        files.push((name, fs::read_to_string(entry.path())?));
+    }
+
+    Ok(files)
+}
+
 /// Reads all .tf files in a in-memory zip-file and concatenates their contents.
 pub fn read_tf_from_zip(zip_data: &[u8]) -> io::Result<String> {
     let cursor = Cursor::new(zip_data);

@@ -221,10 +221,13 @@ pub async fn validate_and_prepare_claim(
     }
 
     let variables = if is_stack {
+        // A stack's own and its providers' inputs are set whole; only a key naming a module
+        // call groups that call's inputs.
         let dont_flatten: Vec<&String> = module_resp
             .tf_providers
             .iter()
             .flat_map(|p| p.tf_variables.iter().map(|v| &v.name))
+            .chain(module_resp.tf_variables.iter().map(|v| &v.name))
             .collect();
         flatten_and_convert_first_level_keys_to_snake_case(&provided_variables, "", dont_flatten)
     } else {

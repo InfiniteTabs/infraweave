@@ -35,7 +35,9 @@ pub fn flatten_and_convert_first_level_keys_to_snake_case(
         for (key, val) in map {
             // Convert the first-level key to snake_case
             let snake_case_key = key.to_snake_case();
-            if dont_flatten.contains(&key) {
+            // A key naming an input is that input's whole value: `tags: { team: x }` sets `tags`,
+            // not `tags__team`. Inputs are snake_case, so that spelling is checked too.
+            if dont_flatten.contains(&key) || dont_flatten.contains(&&snake_case_key) {
                 flat_map.insert(snake_case_key, val.clone());
             } else if let Value::Object(child_map) = val {
                 // For nested objects, flatten their first-level keys
@@ -172,6 +174,29 @@ mod tests {
             result_obj.get("third_var").unwrap(),
             &Value::Null,
             "third_var should be null"
+        );
+    }
+
+    #[test]
+    fn a_key_that_names_an_input_is_that_inputs_whole_value() {
+        let tags = "tags".to_string();
+        let node_labels = "node_labels".to_string();
+        let flat = flatten_and_convert_first_level_keys_to_snake_case(
+            &json!({
+                "tags": { "team": "a" },
+                "nodeLabels": { "pool": "general" },
+                "bucket": { "bucketName": "b" },
+            }),
+            "",
+            vec![&tags, &node_labels],
+        );
+        assert_eq!(
+            flat,
+            json!({
+                "tags": { "team": "a" },
+                "node_labels": { "pool": "general" },
+                "bucket__bucket_name": "b",
+            })
         );
     }
 
