@@ -17,6 +17,7 @@ members = [
     "internal-api",
     "operator",
     "reconciler",
+    "stack-compose",
     "terraform_runner",
     "utils",
     "integration-tests",
