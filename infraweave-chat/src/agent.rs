@@ -1,7 +1,7 @@
 //! Tool-use loop.
 
 use anyhow::Result;
-use infraweave_tools::{Tool, ToolContext};
+use infraweave_tools::{DraftFile, Tool, ToolContext};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -29,6 +29,17 @@ pub enum AgentEvent {
         name: String,
         output_preview: String,
         is_error: bool,
+    },
+    /// Sent first. An editor that sent its files and gets `building: false` back is talking to a
+    /// service that ignored them.
+    Mode {
+        building: bool,
+        tools: usize,
+    },
+    /// The module after a tool changed it, sent as each edit lands rather than when the turn ends.
+    Draft {
+        files: Vec<DraftFile>,
+        revision: u64,
     },
     /// Assistant text. Display only.
     Text {
@@ -150,6 +161,12 @@ async fn run_inner(
         })
         .await;
 
+    let mut last_draft_revision = tool_ctx
+        .draft
+        .as_ref()
+        .map(|draft| draft.revision())
+        .unwrap_or_default();
+
     for iter in 0..MAX_TOOL_ITERATIONS {
         let (delta_tx, mut delta_rx) = mpsc::channel::<LlmDelta>(64);
         let forward_tx = tx.clone();
@@ -252,6 +269,19 @@ async fn run_inner(
                 content: output,
                 is_error,
             });
+
+            if let Some(draft) = &tool_ctx.draft {
+                let revision = draft.revision();
+                if revision != last_draft_revision {
+                    last_draft_revision = revision;
+                    let _ = tx
+                        .send(AgentEvent::Draft {
+                            files: draft.files(),
+                            revision,
+                        })
+                        .await;
+                }
+            }
         }
 
         // Tool results are sent back as a single user-role message.

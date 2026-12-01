@@ -20,7 +20,13 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 futures = { workspace = true }
-infraweave-tools = { path = "../infraweave-tools" }
+# The authoring tools are what let this service build a module with the user.
+# Not optional here: they are reachable only when a client sends the files it
+# has open, and the module builder is the only thing that does — so an operator
+# who does not want module editing simply does not ship the builder. The gate
+# lives in the tools crate so the MCP server does not inherit write access.
+infraweave-tools = { path = "../infraweave-tools", features = ["authoring"] }
+stack-compose = { path = "../stack-compose" }
 base64 = { workspace = true }
 
 # Bedrock backend (default)

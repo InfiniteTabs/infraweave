@@ -24,7 +24,7 @@ pub use tool::{Tool, ToolDef};
 pub use tools::registry;
 
 #[cfg(feature = "authoring")]
-pub use tools::authoring_tools;
+pub use tools::{authoring_registry, authoring_tools};
 
 #[cfg(feature = "authoring")]
 pub use draft::{Draft, DraftFile};

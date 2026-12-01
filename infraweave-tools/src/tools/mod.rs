@@ -39,6 +39,20 @@ pub fn registry() -> Vec<Box<dyn Tool>> {
     ]
 }
 
+/// Discovery plus the writing tools, without the deployment tools: building a module involves no
+/// project, and a model holding `list_projects` asks which one however the prompt is worded.
+#[cfg(feature = "authoring")]
+pub fn authoring_registry() -> Vec<Box<dyn Tool>> {
+    let mut tools: Vec<Box<dyn Tool>> = vec![
+        Box::new(modules::ListModules),
+        Box::new(modules::DescribeModule),
+        Box::new(stacks::ListStacks),
+        Box::new(stacks::DescribeStack),
+    ];
+    tools.extend(authoring_tools());
+    tools
+}
+
 #[cfg(feature = "authoring")]
 pub fn authoring_tools() -> Vec<Box<dyn Tool>> {
     vec![

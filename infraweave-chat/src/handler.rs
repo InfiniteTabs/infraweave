@@ -10,8 +10,9 @@ use axum::{
     Json,
 };
 use futures::stream::Stream;
-use infraweave_tools::{ApiClient, Tool, ToolContext};
+use infraweave_tools::{ApiClient, Draft, DraftFile, Tool, ToolContext};
 use serde::Deserialize;
+use stack_compose::ComposeConfig;
 use std::{convert::Infallible, sync::Arc};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -19,13 +20,14 @@ use tracing::{info, warn};
 use crate::{
     agent::{self, AgentEvent, AgentRequest},
     llm::{LlmClient, LlmContent, LlmMessage, Role},
-    system_prompt::SYSTEM_PROMPT,
+    system_prompt::{AUTHORING_SYSTEM_PROMPT, SYSTEM_PROMPT},
 };
 
 #[derive(Clone)]
 pub struct AppState {
     pub llm: Arc<dyn LlmClient>,
     pub tools: Arc<Vec<Box<dyn Tool>>>,
+    pub authoring_tools: Arc<Vec<Box<dyn Tool>>>,
     pub api_endpoint: String,
 }
 
@@ -34,6 +36,10 @@ pub struct ChatRequest {
     pub message: String,
     #[serde(default)]
     pub history: Vec<LlmMessage>,
+    /// The files the module builder has open; edits come back as `draft` events. `None` means no
+    /// module is being edited, while `Some([])` is an empty module and still a building session.
+    #[serde(default)]
+    pub files: Option<Vec<DraftFile>>,
     #[serde(default)]
     pub project: Option<String>,
     #[serde(default)]
@@ -70,6 +76,14 @@ pub async fn chat(
     };
 
     let mut tool_ctx = ToolContext::new(api);
+
+    // The same registry host the builder page derives, so both write the same module source.
+    let file_count = body.files.as_ref().map(Vec::len);
+    if let Some(files) = body.files {
+        let config = ComposeConfig::for_api_endpoint(&state.api_endpoint);
+        tool_ctx = tool_ctx.with_draft(Draft::new(files, config));
+    }
+
     if let Some(p) = body.project {
         tool_ctx = tool_ctx.with_project(p);
     }
@@ -82,6 +96,27 @@ pub async fn chat(
     if let Some(t) = body.track {
         tool_ctx = tool_ctx.with_track(t);
     }
+
+    let building = tool_ctx.draft.is_some();
+    // An assistant asking which project to deploy to usually means a frontend that sent no files.
+    info!(
+        building,
+        files = file_count.unwrap_or_default(),
+        sent_files = file_count.is_some(),
+        "chat request: {}",
+        if building {
+            "building a module"
+        } else {
+            "no module open, answering about the catalog and deployments"
+        }
+    );
+    let (system, tools) = match building {
+        true => (
+            AUTHORING_SYSTEM_PROMPT.to_string(),
+            state.authoring_tools.clone(),
+        ),
+        false => (SYSTEM_PROMPT.to_string(), state.tools.clone()),
+    };
 
     let (tx, rx) = mpsc::channel::<AgentEvent>(32);
 
@@ -108,10 +143,16 @@ pub async fn chat(
         None => LlmMessage::user_text(body.message.clone()),
     };
 
+    let _ = tx
+        .try_send(AgentEvent::Mode {
+            building,
+            tools: tools.len(),
+        })
+        .inspect_err(|error| warn!(%error, "could not announce the session mode"));
+
     let llm = state.llm.clone();
-    let tools = state.tools.clone();
     let req = AgentRequest {
-        system: SYSTEM_PROMPT.to_string(),
+        system,
         history: body.history,
         user_message,
     };
@@ -167,4 +208,68 @@ fn sse_error(message: String) -> Sse<EventStream> {
         let _ = tx.send(AgentEvent::Done).await;
     });
     Sse::new(EventStream { rx })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(tools: &[Box<dyn Tool>]) -> Vec<&'static str> {
+        tools.iter().map(|tool| tool.def().name).collect()
+    }
+
+    #[test]
+    fn a_session_with_a_module_open_has_no_deployment_tools() {
+        let building = names(&infraweave_tools::authoring_registry());
+
+        for absent in ["list_projects", "list_deployments", "debug_deployment"] {
+            assert!(
+                !building.contains(&absent),
+                "`{absent}` is reachable while building: {building:?}"
+            );
+        }
+
+        for present in [
+            "list_modules",
+            "describe_module",
+            "add_module_call",
+            "expose_module_input",
+            "set_module_repeat",
+            "validate_module_draft",
+        ] {
+            assert!(building.contains(&present), "`{present}` is missing");
+        }
+    }
+
+    #[test]
+    fn the_two_sessions_are_separate_in_both_directions() {
+        let general = names(&infraweave_tools::registry());
+
+        assert!(general.contains(&"debug_deployment"));
+        assert!(general.contains(&"list_projects"));
+
+        for absent in [
+            "add_module_for",
+            "add_module_call",
+            "expose_module_input",
+            "write_module_file",
+            "validate_module_draft",
+        ] {
+            assert!(
+                !general.contains(&absent),
+                "`{absent}` is offered outside the builder: {general:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_authoring_prompt_replaces_the_deployment_one_rather_than_extending_it() {
+        assert!(!AUTHORING_SYSTEM_PROMPT.contains("project_id"));
+        assert!(!AUTHORING_SYSTEM_PROMPT.contains("environment_id"));
+        assert!(!AUTHORING_SYSTEM_PROMPT.contains("debug_deployment"));
+        assert!(AUTHORING_SYSTEM_PROMPT.contains("Never ask for them"));
+        assert!(AUTHORING_SYSTEM_PROMPT.contains("expose_module_input"));
+        assert!(AUTHORING_SYSTEM_PROMPT.contains("one call to `add_module_for`"));
+        assert!(AUTHORING_SYSTEM_PROMPT.contains("It is the failure mode"));
+    }
 }

@@ -10,7 +10,7 @@ default = []
 # Tools that *write* a module rather than read one. Off by default: a
 # deployment that only wants question-answering should not expose an assistant
 # that can rewrite the user's OpenTofu.
-authoring = ["stack-compose", "serde_yaml"]
+authoring = ["stack-compose", "serde", "serde_yaml"]
 
 [dependencies]
 anyhow = { workspace = true }
@@ -22,6 +22,7 @@ env_defs = { path = "../defs" }
 # The same crate the builder page runs as WebAssembly, so an assistant edit and
 # a hand edit go through one parser, one validator and one set of diagnostics.
 stack-compose = { path = "../stack-compose", optional = true }
+serde = { workspace = true, optional = true }
 # The manifest the authoring tools write is YAML.
 serde_yaml = { workspace = true, optional = true }
 semver = { workspace = true }
