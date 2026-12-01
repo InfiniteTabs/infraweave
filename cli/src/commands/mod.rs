@@ -14,6 +14,7 @@ pub mod provider;
 pub mod stack;
 pub mod track;
 pub mod upgrade;
+pub mod vscode;
 
 use anyhow::Result;
 use colored::Colorize;
