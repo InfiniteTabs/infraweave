@@ -27,6 +27,14 @@ pub struct StackModule {
     pub s3_key: String,
     #[serde(default)]
     pub track: String,
+    /// The call's `source`, for an OCI package; a catalog module is identified by `module` and
+    /// `version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// `sha256:<hex>` of what was vendored: the zip for a catalog module, the manifest for an OCI
+    /// package. Together these are the stack's module lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

@@ -484,6 +484,8 @@ pub async fn build_stack(
                 version: m.version.clone(),
                 track: m.track.clone(),
                 s3_key: m.s3_key.clone(),
+                source: None,
+                digest: m.digest.clone(),
             })
             .collect(),
     });
