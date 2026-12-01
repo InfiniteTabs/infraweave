@@ -528,7 +528,7 @@ pub async fn build_stack(
             &stack_manifest.metadata.name,
             identifier,
             infraweave_version
-        ),
+        ), // replaced by the content-addressed key when stored, see `content_addressed`
         oci_artifact_set: None,
         stack_data,
         version_diff: None,

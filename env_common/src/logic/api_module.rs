@@ -268,7 +268,7 @@ pub async fn build_module(
         s3_key: format!(
             "{}/{}-{}-IW{}.zip",
             &module_yaml.metadata.name, &module_yaml.metadata.name, identifier, infraweave_version
-        ),
+        ), // replaced by the content-addressed key when stored, see `content_addressed`
         oci_artifact_set: None,
         stack_data: None,
         version_diff: None,
@@ -832,13 +832,14 @@ pub async fn get_providers_for_module(
     Ok(providers)
 }
 
-/// The record to store for `zip_base64`, with the digest of those bytes.
-///
-/// The digest is taken here, from the bytes actually stored, so a record can
-/// never describe different bytes than the ones at its `s3_key`, whatever the
-/// caller sent along with it. A record that already claims a digest must claim
-/// this one.
-pub fn with_digest_of(module: &ModuleResp, zip_base64: &str) -> anyhow::Result<ModuleResp> {
+/// Keyed by content, so publishing never replaces bytes an earlier record points at.
+pub fn mirror_key(digest: &str) -> String {
+    format!("mirror/{}", digest.replacen(':', "/", 1))
+}
+
+/// Digest and key come from the stored bytes, so a record never describes other bytes than those
+/// at its `s3_key`. A record that already claims a digest must claim this one.
+pub fn content_addressed(module: &ModuleResp, zip_base64: &str) -> anyhow::Result<ModuleResp> {
     let zip = base64
         .decode(zip_base64)
         .map_err(|e| anyhow!("the module zip is not valid base64: {e}"))?;
@@ -853,6 +854,7 @@ pub fn with_digest_of(module: &ModuleResp, zip_base64: &str) -> anyhow::Result<M
         }
     }
     Ok(ModuleResp {
+        s3_key: mirror_key(&digest),
         digest: Some(digest),
         ..module.clone()
     })
@@ -878,7 +880,7 @@ pub async fn upload_module(
     zip_base64: &String,
     make_latest: bool,
 ) -> anyhow::Result<(), anyhow::Error> {
-    let module = &with_digest_of(module, zip_base64)?;
+    let module = &content_addressed(module, zip_base64)?;
 
     match handler
         .upload_file_base64(&module.s3_key, "modules", zip_base64)

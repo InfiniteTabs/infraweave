@@ -5,6 +5,7 @@
 use crate::api_common::{self, DatabaseQuery};
 use crate::get_param;
 use anyhow::{anyhow, Result};
+use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use env_defs::CloudProvider;
 use log::info;
@@ -197,10 +198,30 @@ pub async fn get_module_download_url(payload: &Value) -> Result<Response> {
         bucket,
         s3_key
     );
-    download_file(&bucket, s3_key).await.map_err(|e| {
-        log::error!("Failed to download module {}: {:?}", s3_key, e);
-        e
-    })
+    download_file(&bucket, s3_key)
+        .await
+        .map(|response| named_download(response, &module_version))
+        .map_err(|e| {
+            log::error!("Failed to download module {}: {:?}", s3_key, e);
+            e
+        })
+}
+
+/// The storage key is a content address (`mirror/sha256/<hex>`), which says nothing to a person.
+fn named_download(mut response: Response, record: &Value) -> Response {
+    let name = record
+        .get("module")
+        .and_then(Value::as_str)
+        .unwrap_or("module");
+    let version = record.get("version").and_then(Value::as_str).unwrap_or("");
+    if let Ok(value) =
+        header::HeaderValue::from_str(&format!("attachment; filename=\"{name}-{version}.zip\""))
+    {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
 }
 
 pub async fn get_provider_version(payload: &Value) -> Result<Value> {
@@ -258,7 +279,9 @@ pub async fn get_stack_download_url(payload: &Value) -> Result<Response> {
 
     let bucket = modules_bucket()?;
 
-    download_file(&bucket, s3_key).await
+    download_file(&bucket, s3_key)
+        .await
+        .map(|response| named_download(response, &stack_version))
 }
 
 pub async fn get_all_versions_for_module(payload: &Value) -> Result<Value> {

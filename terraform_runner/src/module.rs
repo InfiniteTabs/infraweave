@@ -268,9 +268,14 @@ async fn compare_module_integrity(
     let mut oci_value = serde_json::to_value(module_oci)?;
     let mut db_value = serde_json::to_value(module_from_db)?;
 
-    // `digest` describes the zip in the bucket, which the artifact cannot know
-    // about when it is built.
-    let ignored_fields = ["timestamp", "oci_artifact_set", "version_diff", "digest"];
+    // `digest` and `s3_key` describe the stored zip, which the artifact cannot know when built.
+    let ignored_fields = [
+        "timestamp",
+        "oci_artifact_set",
+        "version_diff",
+        "digest",
+        "s3_key",
+    ];
 
     for field in &ignored_fields {
         oci_value.as_object_mut().unwrap().remove(*field);
