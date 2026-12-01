@@ -1,4 +1,4 @@
-.PHONY: install uninstall integration-tests wasm-check build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
+.PHONY: install uninstall integration-tests wasm-check wasm-ui wasm-smoke build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
 
 # Where `make install` puts the CLI; PREFIX=/usr/local/bin installs machine-wide.
 PREFIX ?= $(HOME)/.local/bin
@@ -57,6 +57,20 @@ wasm-check:
 	@echo "Checking stack-compose still builds for wasm32..."
 	rustup target add wasm32-unknown-unknown
 	cargo build -p stack-compose --target wasm32-unknown-unknown
+
+# Browser bundle for the web UI. Output lands in stack-compose-wasm/pkg/ as an
+# ES module; import it with `import init, { parseStack, composeStack } from ...`.
+wasm-ui:
+	@echo "Building stack-compose-wasm for the browser..."
+	wasm-pack build stack-compose-wasm --target web --out-dir pkg --release --scope infraweave
+
+# Proves the bindings work from a real JS runtime, end to end: parse a stack,
+# feed in an API-shaped catalog response, get OpenTofu back.
+wasm-smoke:
+	@echo "Running stack-compose-wasm smoke test..."
+	wasm-pack build stack-compose-wasm --target nodejs --out-dir pkg-node --dev
+	node stack-compose-wasm/tests/smoke.cjs
+	node stack-compose-wasm/tests/claims.cjs
 
 integration-tests: aws-integration-tests azure-integration-tests
 
