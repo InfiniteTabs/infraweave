@@ -270,6 +270,12 @@ enum Commands {
         #[command(subcommand)]
         command: ApiCommands,
     },
+    /// Manage the InfraWeave extension for VS Code
+    #[command(about = "Install the InfraWeave builder into VS Code")]
+    Vscode {
+        #[command(subcommand)]
+        command: VscodeCommands,
+    },
     /// Generate markdown documentation (hidden)
     #[command(hide = true)]
     GenerateDocs,
@@ -314,6 +320,19 @@ enum ApiCommands {
     Get {
         /// The API path, with or without a leading slash
         path: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum VscodeCommands {
+    /// Install or update the extension shipped with this CLI
+    Install {
+        /// Install this .vsix instead of the one shipped with the CLI
+        #[arg(long, value_name = "PATH")]
+        vsix: Option<std::path::PathBuf>,
+        /// The editor command to install with, e.g. `cursor`
+        #[arg(long, value_name = "COMMAND")]
+        editor: Option<String>,
     },
 }
 
@@ -771,6 +790,7 @@ async fn main() {
         || matches!(cli.command, Commands::Login { .. })
         // Prints JSON that another program parses, and needs no cloud handler.
         || matches!(cli.command, Commands::Api { .. })
+        || matches!(cli.command, Commands::Vscode { .. })
         || matches!(cli.command, Commands::Mcp { command: None, .. })
         || matches!(
             cli.command,
@@ -1147,6 +1167,11 @@ async fn main() {
         Commands::Api { command } => match command {
             ApiCommands::Get { path } => {
                 commands::exit_on_err(commands::api::get(&path).await);
+            }
+        },
+        Commands::Vscode { command } => match command {
+            VscodeCommands::Install { vsix, editor } => {
+                commands::exit_on_err(commands::vscode::install(vsix, editor).await);
             }
         },
         Commands::GenerateDocs => {
