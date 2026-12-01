@@ -35,6 +35,10 @@ pub struct StackModule {
     /// package. Together these are the stack's module lock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
+    /// Where the call sits, by block label from the stack down: `site` for a
+    /// call in the stack, `site.cdn` for one inside the package `site` pulled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

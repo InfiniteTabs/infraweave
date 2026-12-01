@@ -17,10 +17,9 @@ use env_utils::{
 };
 use log::info;
 use stack_compose::{
-    compose_with, parse_module_source, version, AuthoringMode, ComposeConfig, Composition,
-    ExposedInput, ModuleCall, ModuleKind, ModuleSource, ModuleVariable, OciReference, OciSource,
-    OutputDetail, ParsedStack, ResolvedModule, ReturnedOutput, SourceFile, StackInterface,
-    REGISTRY_HOSTS_ENV,
+    compose_with, version, AuthoringMode, ComposeConfig, Composition, ExposedInput, ModuleCall,
+    ModuleKind, ModuleSource, ModuleVariable, OciReference, OciSource, OutputDetail, ParsedStack,
+    ResolvedModule, ReturnedOutput, SourceFile, StackInterface, REGISTRY_HOSTS_ENV,
 };
 
 use crate::logic::api_infra::{get_default_cpu, get_default_memory};
@@ -32,6 +31,7 @@ use crate::logic::api_stack::{
 use crate::logic::oci_module::{pull_module_package, OciModulePackage};
 use crate::logic::tf_provider_mgmt::TfProviderMgmt;
 use crate::logic::utils::ensure_track_matches_version;
+use crate::logic::vendor_plan::{self, plan_package, VendorPlan};
 use crate::{errors::ModuleError, interface::GenericCloudHandler};
 
 /// Any claim makes it a claims stack, even next to hand-written `.tf`; only `.tf` with no claims
@@ -94,6 +94,8 @@ pub struct ResolvedCall {
 pub struct OciCall {
     pub source: OciSource,
     pub package: OciModulePackage,
+    /// The package and everything it calls, ready to vendor.
+    pub plan: VendorPlan,
 }
 
 /// Resolves in declaration order, not concurrently, so the first error is the first problem in
@@ -154,7 +156,7 @@ async fn resolve_oci_call(
     let package = pull_module_package(source).await?;
     let files = env_utils::read_tf_files_from_zip(&package.zip)
         .map_err(|e| ModuleError::ZipError(format!("{}: {e}", source.raw)))?;
-    check_package_is_closed(source, &files)?;
+    let plan = plan_package(handler, &call.name, source, &package.digest, &package.zip).await?;
 
     let dir = source.subdir.clone().unwrap_or_default();
     let tf_content = files
@@ -249,46 +251,9 @@ async fn resolve_oci_call(
         oci: Some(OciCall {
             source: source.clone(),
             package,
+            plan,
         }),
     })
-}
-
-/// Refuses a package whose own module calls would need anything outside it.
-///
-/// A package is vendored as it is, so a call inside it to a registry, git or
-/// another OCI package would be fetched by `tofu init` at deploy time. Resolving
-/// those too is the nested walk, which is not built yet.
-fn check_package_is_closed(
-    source: &OciSource,
-    files: &[(String, String)],
-) -> Result<(), ModuleError> {
-    let config = compose_config();
-    for (path, contents) in files {
-        let Ok(body) = hcl::parse(contents) else {
-            continue;
-        };
-        for block in body.blocks().filter(|block| block.identifier() == "module") {
-            let Some(hcl::Expression::String(called)) = block
-                .body()
-                .attributes()
-                .find(|attribute| attribute.key() == "source")
-                .map(|attribute| attribute.expr())
-            else {
-                continue;
-            };
-            if !matches!(
-                parse_module_source(called, &config),
-                Ok(ModuleSource::Local(_))
-            ) {
-                return Err(ModuleError::ValidationError(format!(
-                    "{} calls \"{called}\" in {path}. A package whose modules call other remote \
-                     modules cannot be vendored yet; only relative paths inside the package work.",
-                    source.raw
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn package_module_manifest(zip: &[u8], dir: &str) -> Option<ModuleManifest> {
@@ -315,7 +280,7 @@ fn stack_providers_of(manifest_path: &Path) -> Vec<String> {
         .collect()
 }
 
-async fn resolve_one(
+pub(crate) async fn resolve_one(
     handler: &GenericCloudHandler,
     module: &str,
     track: &str,
@@ -675,6 +640,37 @@ pub async fn publish_stack_hcl(
         .clone()
         .unwrap_or_else(get_default_memory);
 
+    let stack_modules: Vec<StackModule> = composed
+        .calls
+        .iter()
+        .flat_map(|(label, call)| {
+            let top = StackModule {
+                module: call.module.module.clone(),
+                version: call.module.version.clone(),
+                track: call.module.track.clone(),
+                s3_key: call.module.s3_key.clone(),
+                source: call.oci.as_ref().map(|oci| oci.source.raw.clone()),
+                digest: call.module.digest.clone(),
+                path: Some(label.clone()),
+            };
+            // What the packages call, so the record is the whole lock.
+            let nested = call
+                .oci
+                .iter()
+                .flat_map(|oci| &oci.plan.lock)
+                .map(|entry| StackModule {
+                    module: entry.module.clone(),
+                    version: entry.version.clone(),
+                    track: entry.track.clone(),
+                    s3_key: entry.s3_key.clone(),
+                    source: entry.source.clone(),
+                    digest: Some(entry.digest.clone()),
+                    path: Some(entry.path.clone()),
+                });
+            std::iter::once(top).chain(nested)
+        })
+        .collect();
+
     let module = ModuleResp {
         track: track.to_string(),
         track_version: format!(
@@ -720,18 +716,7 @@ pub async fn publish_stack_hcl(
         digest: None,
         oci_artifact_set,
         stack_data: Some(ModuleStackData {
-            modules: composed
-                .calls
-                .values()
-                .map(|call| StackModule {
-                    module: call.module.module.clone(),
-                    version: call.module.version.clone(),
-                    track: call.module.track.clone(),
-                    s3_key: call.module.s3_key.clone(),
-                    source: call.oci.as_ref().map(|oci| oci.source.raw.clone()),
-                    digest: call.module.digest.clone(),
-                })
-                .collect(),
+            modules: stack_modules,
         }),
         version_diff: None,
         cpu,
@@ -883,33 +868,15 @@ async fn vendor_modules(
     build_dir: &Path,
 ) -> Result<(), ModuleError> {
     for call in calls {
-        // An OCI package was pulled and checked when it was resolved; it is
-        // unpacked whole under its digest, once however many calls use it.
+        // Pulled and checked on resolve; each package unpacks under its digest, once.
         if let Some(oci) = &call.oci {
-            let target = build_dir.join(OciSource::package_dir(&oci.package.digest));
-            if !target.exists() {
-                info!("Vendoring {} ({})", oci.source.raw, oci.package.digest);
-                env_utils::unzip_vec_to(&oci.package.zip, &target).map_err(|e| {
-                    ModuleError::ZipError(format!("Failed to unpack {}: {e}", oci.source.raw))
-                })?;
-            }
+            info!("Vendoring {} ({})", oci.source.raw, oci.package.digest);
+            vendor_plan::apply(&oci.plan, build_dir)?;
             continue;
         }
         let module = &call.module;
         info!("Vendoring {}@{}", module.module, module.version);
-        let zip = if http_client::is_http_mode_enabled() {
-            http_client::http_download_module_zip(&module.track, &module.module, &module.version)
-                .await
-                .map_err(|e| {
-                    ModuleError::ValidationError(format!(
-                        "Failed to download module {}@{}: {e}",
-                        module.module, module.version
-                    ))
-                })?
-        } else {
-            download_from_modules(handler, &module.s3_key).await?
-        };
-        verify_stored_zip(module, &zip).map_err(|e| ModuleError::ValidationError(e.to_string()))?;
+        let zip = download_catalog_zip(handler, module).await?;
 
         if module.module_type == "stack" {
             vendor_nested_stack(&zip, module, build_dir)?;
@@ -927,6 +894,27 @@ async fn vendor_modules(
         }
     }
     Ok(())
+}
+
+/// Downloads a catalog module's zip and checks it against its recorded digest.
+pub(crate) async fn download_catalog_zip(
+    handler: &GenericCloudHandler,
+    module: &ModuleResp,
+) -> Result<Vec<u8>, ModuleError> {
+    let zip = if http_client::is_http_mode_enabled() {
+        http_client::http_download_module_zip(&module.track, &module.module, &module.version)
+            .await
+            .map_err(|e| {
+                ModuleError::ValidationError(format!(
+                    "Failed to download module {}@{}: {e}",
+                    module.module, module.version
+                ))
+            })?
+    } else {
+        download_from_modules(handler, &module.s3_key).await?
+    };
+    verify_stored_zip(module, &zip).map_err(|e| ModuleError::ValidationError(e.to_string()))?;
+    Ok(zip)
 }
 
 /// Nests a stack in its own directory without its `provider` blocks: provider configuration in a
@@ -1961,12 +1949,18 @@ terraform {
     }
 
     fn module_zip(main_tf: &str) -> Vec<u8> {
+        package_zip(&[("main.tf", main_tf.to_string())])
+    }
+
+    fn package_zip(files: &[(&str, String)]) -> Vec<u8> {
         let mut buffer = Vec::new();
         {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buffer));
-            zip.start_file("main.tf", zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(main_tf.as_bytes()).unwrap();
+            for (name, contents) in files {
+                zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(contents.as_bytes()).unwrap();
+            }
             zip.finish().unwrap();
         }
         buffer
@@ -1974,12 +1968,16 @@ terraform {
 
     /// Pushes a module package the way `oras push --artifact-type ...` does.
     async fn push_package(repository: &str, tag: &str, main_tf: &str) {
+        push_zip(repository, tag, module_zip(main_tf)).await
+    }
+
+    async fn push_zip(repository: &str, tag: &str, zip: Vec<u8>) {
         let client = Client::new(ClientConfig {
             protocol: ClientProtocol::Http,
             ..Default::default()
         });
         let layers = vec![ImageLayer::new(
-            module_zip(main_tf),
+            zip,
             MODULE_PACKAGE_LAYER_TYPE.to_string(),
             None,
         )];
@@ -2098,5 +2096,104 @@ terraform {
 
         assert!(error.contains("hashicorp/aws"), "{error}");
         assert!(error.contains("stack.yaml"), "{error}");
+    }
+
+    fn call_to(name: &str, source: &str) -> String {
+        format!("module \"{name}\" {{\n  source = \"{source}\"\n}}\n")
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_a_package_brings_the_packages_it_calls() {
+        let cdn = format!("oci://{}/modules/cdn?tag=2.0", registry());
+        push_package("modules/cdn", "2.0", SITE).await;
+        push_zip(
+            "modules/site-nested",
+            "1.0",
+            package_zip(&[
+                (
+                    "main.tf",
+                    format!(
+                        "{SITE}\n{}{}{}",
+                        call_to("cdn_a", &cdn),
+                        call_to("cdn_b", &cdn),
+                        call_to("headers", "./modules/headers")
+                    ),
+                ),
+                ("modules/headers/main.tf", "# headers\n".to_string()),
+            ]),
+        )
+        .await;
+
+        let parsed = parse(&format!("oci://{}/modules/site-nested?tag=1.0", registry()));
+        let calls = resolve_stack_modules(&handler(), &parsed, &[])
+            .await
+            .expect("resolve");
+        let oci = calls["site"].oci.as_ref().expect("an OCI call");
+
+        // The site and the cdn, the cdn once although it is called twice.
+        assert_eq!(oci.plan.packages.len(), 2);
+        let paths: Vec<&str> = oci.plan.lock.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, vec!["site.cdn_a", "site.cdn_b"]);
+        let cdn_digest = &oci.plan.lock[0].digest;
+
+        let build = tempfile::tempdir().unwrap();
+        vendor_plan::apply(&oci.plan, build.path()).expect("vendor");
+
+        let site = std::fs::read_to_string(
+            build
+                .path()
+                .join(OciSource::package_dir(&oci.package.digest))
+                .join("main.tf"),
+        )
+        .unwrap();
+        let vendored = format!("\"../../{}\"", OciSource::package_dir(cdn_digest));
+        assert_eq!(site.matches(&vendored).count(), 2, "{site}");
+        assert!(site.contains("\"./modules/headers\""), "{site}");
+        assert!(!site.contains("oci://"), "{site}");
+        assert!(build
+            .path()
+            .join(OciSource::package_dir(cdn_digest))
+            .join("main.tf")
+            .exists());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_packages_that_call_each_other_are_refused() {
+        let a = format!("oci://{}/modules/loop-a?tag=1", registry());
+        let b = format!("oci://{}/modules/loop-b?tag=1", registry());
+        push_package("modules/loop-a", "1", &call_to("b", &b)).await;
+        push_package("modules/loop-b", "1", &call_to("a", &a)).await;
+
+        let error = match resolve_stack_modules(&handler(), &parse(&a), &[]).await {
+            Ok(_) => panic!("resolved a cycle"),
+            Err(error) => error.to_string(),
+        };
+
+        assert!(error.contains("Module cycle"), "{error}");
+        assert!(error.contains("site.b.a"), "{error}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_a_package_calling_git_is_refused() {
+        push_package(
+            "modules/calls-git",
+            "1",
+            &call_to("net", "git::https://example.com/net.git"),
+        )
+        .await;
+        let parsed = parse(&format!("oci://{}/modules/calls-git?tag=1", registry()));
+
+        let error = match resolve_stack_modules(&handler(), &parsed, &[]).await {
+            Ok(_) => panic!("resolved a git call"),
+            Err(error) => error.to_string(),
+        };
+
+        assert!(
+            error.contains("git::https://example.com/net.git"),
+            "{error}"
+        );
     }
 }
