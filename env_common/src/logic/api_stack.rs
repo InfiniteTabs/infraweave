@@ -499,7 +499,7 @@ pub async fn publish_stack(
         s3_key: format!(
             "{}/{}-{}.zip",
             stack_manifest.metadata.name, stack_manifest.metadata.name, version
-        ), // s3_key -> "{module}/{module}-{version}.zip"
+        ), // replaced by the content-addressed key when stored, see `content_addressed`
         digest: None,
         oci_artifact_set,
         stack_data,

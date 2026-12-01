@@ -129,7 +129,7 @@ mod test_module_digest {
     use tokio::test;
 
     use crate::interface::{GenericCloudHandler, TestCloudProvider};
-    use crate::logic::api_module::{upload_module, with_digest_of};
+    use crate::logic::api_module::{content_addressed, mirror_key, upload_module};
 
     const ZIP: &[u8] = b"PK\x03\x04 stands in for a module zip";
 
@@ -145,8 +145,20 @@ mod test_module_digest {
 
     #[test]
     async fn the_record_carries_the_digest_of_the_stored_bytes() {
-        let record = with_digest_of(&module(), &base64.encode(ZIP)).unwrap();
+        let record = content_addressed(&module(), &base64.encode(ZIP)).unwrap();
         assert_eq!(record.digest, Some(env_utils::sha256_digest(ZIP)));
+    }
+
+    #[test]
+    async fn the_zip_is_stored_under_its_digest_not_its_name() {
+        let record = content_addressed(&module(), &base64.encode(ZIP)).unwrap();
+        let hex = env_utils::sha256_digest(ZIP).replace("sha256:", "");
+        assert_eq!(record.s3_key, format!("mirror/sha256/{hex}"));
+    }
+
+    #[test]
+    async fn the_mirror_key_keeps_the_algorithm_as_a_directory() {
+        assert_eq!(mirror_key("sha256:abc123"), "mirror/sha256/abc123");
     }
 
     #[test]
@@ -154,7 +166,7 @@ mod test_module_digest {
         let mut claimed = module();
         claimed.digest = Some(env_utils::sha256_digest(b"something else"));
 
-        let error = with_digest_of(&claimed, &base64.encode(ZIP))
+        let error = content_addressed(&claimed, &base64.encode(ZIP))
             .unwrap_err()
             .to_string();
 
@@ -165,9 +177,15 @@ mod test_module_digest {
     async fn the_version_and_the_latest_pointer_both_carry_the_digest() {
         let written = Arc::new(Mutex::new(None));
         let sink = written.clone();
+        let uploaded_to = Arc::new(Mutex::new(None));
+        let key_sink = uploaded_to.clone();
         let mut mock = TestCloudProvider::new();
-        mock.expect_upload_file_base64()
-            .returning(|_key: &str, _bucket: &str, _content: &str| Ok(()));
+        mock.expect_upload_file_base64().returning(
+            move |key: &str, _bucket: &str, _content: &str| {
+                *key_sink.lock().unwrap() = Some(key.to_string());
+                Ok(())
+            },
+        );
         mock.expect_transact_write()
             .returning(move |items: &serde_json::Value| {
                 *sink.lock().unwrap() = Some(items.clone());
@@ -179,6 +197,9 @@ mod test_module_digest {
             .await
             .unwrap();
 
+        let key = uploaded_to.lock().unwrap().clone().expect("zip uploaded");
+        assert_eq!(key, mirror_key(&env_utils::sha256_digest(ZIP)));
+
         let items = written.lock().unwrap().clone().expect("records written");
         let puts = items.as_array().unwrap();
         assert_eq!(puts.len(), 2);
@@ -188,6 +209,7 @@ mod test_module_digest {
                 env_utils::sha256_digest(ZIP),
                 "{put}"
             );
+            assert_eq!(put["Put"]["Item"]["s3_key"], key, "{put}");
         }
     }
 }
