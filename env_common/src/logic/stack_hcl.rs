@@ -17,9 +17,10 @@ use env_utils::{
 };
 use log::info;
 use stack_compose::{
-    compose_with, version, AuthoringMode, ComposeConfig, Composition, ExposedInput, ModuleCall,
-    ModuleKind, ModuleSource, ModuleVariable, OciReference, OciSource, OutputDetail, ParsedStack,
-    ResolvedModule, ReturnedOutput, SourceFile, StackInterface, REGISTRY_HOSTS_ENV,
+    compose_with, parse_module_source, version, AuthoringMode, ComposeConfig, Composition,
+    ExposedInput, ModuleCall, ModuleKind, ModuleSource, ModuleVariable, OciReference, OciSource,
+    OutputDetail, ParsedStack, ResolvedModule, ReturnedOutput, SourceFile, StackInterface,
+    REGISTRY_HOSTS_ENV,
 };
 
 use crate::logic::api_infra::{get_default_cpu, get_default_memory};
@@ -28,7 +29,9 @@ use crate::logic::api_stack::{
     collect_required_providers, finish_stack_publish, get_stack_manifest, validate_stack_kind,
     validate_stack_name,
 };
-use crate::logic::oci_module::{pull_module_package, OciModulePackage};
+use crate::logic::oci_module::{
+    pull_module_package, registry_allowed, OciModulePackage, OCI_REGISTRIES_ENV,
+};
 use crate::logic::tf_provider_mgmt::TfProviderMgmt;
 use crate::logic::utils::ensure_track_matches_version;
 use crate::logic::vendor_plan::{self, plan_package, VendorPlan};
@@ -139,24 +142,68 @@ pub async fn resolve_stack_modules(
     Ok(resolved)
 }
 
-/// Pulls an `oci://` call's package and describes it the way the catalog
-/// describes a module, so composition, provider wiring and the stack record
-/// treat it like any other call.
-///
-/// The interface is read from the package's own `.tf`. Its providers come from
-/// a `module.yaml` in the package when it has one, and from `stack.yaml`
-/// otherwise; a package that needs providers when neither names any is refused,
-/// since it would deploy with unconfigured providers.
+/// A package that needs providers when neither its `module.yaml` nor `stack.yaml` names any is
+/// refused, since it would deploy with unconfigured providers.
 async fn resolve_oci_call(
     handler: &GenericCloudHandler,
     call: &ModuleCall,
     source: &OciSource,
     stack_providers: &[String],
 ) -> Result<ResolvedCall, ModuleError> {
+    let (mut module, package) = describe_oci_package(source).await?;
+    let plan = plan_package(handler, &call.name, source, &package.digest, &package.zip).await?;
+
+    if module.manifest.spec.providers.is_empty() {
+        module.manifest.spec.providers = stack_providers
+            .iter()
+            .map(|name| Provider { name: name.clone() })
+            .collect();
+    }
+    let provider_names: Vec<String> = module
+        .manifest
+        .spec
+        .providers
+        .iter()
+        .map(|provider| provider.name.clone())
+        .collect();
+    if provider_names.is_empty() && !module.tf_required_providers.is_empty() {
+        return Err(ModuleError::ValidationError(format!(
+            "module \"{}\" ({}) needs {}, but no published provider is named for it. Name the \
+             providers in stack.yaml, for example:\n  providers:\n    - name: aws-6",
+            call.name,
+            source.raw,
+            module
+                .tf_required_providers
+                .iter()
+                .map(|provider| provider.source.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    module.tf_providers = fetch_providers(handler, &provider_names).await?;
+
+    let mut resolved = to_resolved_module(&module);
+    resolved.vendor_path = Some(source.vendor_path(&package.digest));
+
+    Ok(ResolvedCall {
+        resolved,
+        module,
+        oci: Some(OciCall {
+            source: source.clone(),
+            package,
+            plan,
+        }),
+    })
+}
+
+/// Describes the package's module as the catalog would, read from its own `.tf`. Providers come
+/// from its `module.yaml`, if any; the caller decides what a package without one gets.
+pub async fn describe_oci_package(
+    source: &OciSource,
+) -> Result<(ModuleResp, OciModulePackage), ModuleError> {
     let package = pull_module_package(source).await?;
     let files = env_utils::read_tf_files_from_zip(&package.zip)
         .map_err(|e| ModuleError::ZipError(format!("{}: {e}", source.raw)))?;
-    let plan = plan_package(handler, &call.name, source, &package.digest, &package.zip).await?;
 
     let dir = source.subdir.clone().unwrap_or_default();
     let tf_content = files
@@ -195,36 +242,6 @@ async fn resolve_oci_call(
     let required =
         env_utils::get_tf_required_providers_from_tf_files(&tf_content).unwrap_or_default();
 
-    let own_manifest = package_module_manifest(&package.zip, &dir);
-    let provider_names: Vec<String> = match &own_manifest {
-        Some(manifest) => manifest
-            .spec
-            .providers
-            .iter()
-            .map(|p| p.name.clone())
-            .collect(),
-        None => stack_providers.to_vec(),
-    };
-    if provider_names.is_empty() && !required.is_empty() {
-        return Err(ModuleError::ValidationError(format!(
-            "module \"{}\" ({}) needs {}, but no published provider is named for it. Name the \
-             providers in stack.yaml, for example:\n  providers:\n    - name: aws-6",
-            call.name,
-            source.raw,
-            required
-                .iter()
-                .map(|provider| provider.source.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    }
-    let tf_providers = fetch_providers(handler, &provider_names).await?;
-
-    let mut manifest = own_manifest.unwrap_or_default();
-    manifest.spec.providers = provider_names
-        .iter()
-        .map(|name| Provider { name: name.clone() })
-        .collect();
     let module = ModuleResp {
         module: source.name().to_string(),
         module_name: source.name().to_string(),
@@ -233,27 +250,36 @@ async fn resolve_oci_call(
             OciReference::Tag(tag) => tag.clone(),
             OciReference::Digest(digest) => digest.clone(),
         },
-        manifest,
+        manifest: package_module_manifest(&package.zip, &dir).unwrap_or_default(),
         tf_variables,
         tf_outputs,
-        tf_providers,
         tf_required_providers: required,
         tf_extra_environment_variables: environment.into_iter().map(|v| v.name).collect(),
         digest: Some(package.digest.clone()),
         ..Default::default()
     };
-    let mut resolved = to_resolved_module(&module);
-    resolved.vendor_path = Some(source.vendor_path(&package.digest));
+    Ok((module, package))
+}
 
-    Ok(ResolvedCall {
-        resolved,
-        module,
-        oci: Some(OciCall {
-            source: source.clone(),
-            package,
-            plan,
-        }),
-    })
+/// The server reaches a host a user named, so only registries the installation allows are pulled.
+pub async fn describe_oci_source(raw: &str) -> Result<ModuleResp, ModuleError> {
+    let source = match parse_module_source(raw, &compose_config()) {
+        Ok(ModuleSource::Oci(source)) => source,
+        Ok(_) => {
+            return Err(ModuleError::ValidationError(format!(
+                "\"{raw}\" is not an oci:// address"
+            )))
+        }
+        Err(e) => return Err(ModuleError::ValidationError(e.to_string())),
+    };
+    if !registry_allowed(&source.registry) {
+        return Err(ModuleError::ValidationError(format!(
+            "{} is not an OCI registry this installation pulls from. An administrator can allow \
+             it by adding it to {OCI_REGISTRIES_ENV}.",
+            source.registry
+        )));
+    }
+    Ok(describe_oci_package(&source).await?.0)
 }
 
 fn package_module_manifest(zip: &[u8], dir: &str) -> Option<ModuleManifest> {
@@ -2195,5 +2221,28 @@ terraform {
             error.contains("git::https://example.com/net.git"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_the_api_describes_only_allowed_registries() {
+        push_package("modules/static-site", "1.2.0", SITE).await;
+        std::env::set_var(crate::logic::oci_module::OCI_REGISTRIES_ENV, registry());
+
+        let module = describe_oci_source(&format!(
+            "oci://{}/modules/static-site?tag=1.2.0",
+            registry()
+        ))
+        .await
+        .expect("describe");
+        assert_eq!(module.module, "static-site");
+        assert!(module.digest.is_some());
+        assert_eq!(module.tf_variables[0].name, "name");
+
+        let error = describe_oci_source("oci://registry.not-listed.example/modules/x?tag=1")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("INFRAWEAVE_OCI_REGISTRIES"), "{error}");
     }
 }

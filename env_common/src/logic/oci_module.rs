@@ -18,6 +18,24 @@ pub const MODULE_PACKAGE_ARTIFACT_TYPE: &str = "application/vnd.opentofu.modulep
 
 pub const MODULE_PACKAGE_LAYER_TYPE: &str = "archive/zip";
 
+/// Comma-separated registries the API may pull from for a user, with ports: `a.example,b:5000`.
+pub const OCI_REGISTRIES_ENV: &str = "INFRAWEAVE_OCI_REGISTRIES";
+
+/// The server fetches from a host someone named, so only listed registries are reached; anything
+/// else could be inside the installation's own network. None are allowed until some are listed.
+pub fn registry_allowed(registry: &str) -> bool {
+    registry_listed(
+        &std::env::var(OCI_REGISTRIES_ENV).unwrap_or_default(),
+        registry,
+    )
+}
+
+fn registry_listed(list: &str, registry: &str) -> bool {
+    list.split(',')
+        .map(str::trim)
+        .any(|allowed| !allowed.is_empty() && allowed.eq_ignore_ascii_case(registry))
+}
+
 #[derive(Debug, Clone)]
 pub struct OciModulePackage {
     /// Of the manifest: what `?digest=` pins and the stack records.
@@ -168,6 +186,16 @@ mod tests {
             },
             "layers": layers
         })
+    }
+
+    #[test]
+    fn only_listed_registries_are_allowed() {
+        let list = "registry.acme.example, localhost:5055";
+        assert!(registry_listed(list, "registry.acme.example"));
+        assert!(registry_listed(list, "localhost:5055"));
+        assert!(!registry_listed(list, "localhost"));
+        assert!(!registry_listed(list, "169.254.169.254"));
+        assert!(!registry_listed("", "registry.acme.example"));
     }
 
     #[test]
