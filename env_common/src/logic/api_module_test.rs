@@ -119,3 +119,75 @@ mod test_deprecate_module {
             .contains("Cannot deprecate the latest version"));
     }
 }
+
+mod test_module_digest {
+    use std::sync::{Arc, Mutex};
+
+    use base64::engine::general_purpose::STANDARD as base64;
+    use base64::Engine;
+    use env_defs::ModuleResp;
+    use tokio::test;
+
+    use crate::interface::{GenericCloudHandler, TestCloudProvider};
+    use crate::logic::api_module::{upload_module, with_digest_of};
+
+    const ZIP: &[u8] = b"PK\x03\x04 stands in for a module zip";
+
+    fn module() -> ModuleResp {
+        ModuleResp {
+            module: "s3bucket".to_string(),
+            track: "stable".to_string(),
+            version: "0.0.56".to_string(),
+            s3_key: "s3bucket/s3bucket-0.0.56.zip".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    async fn the_record_carries_the_digest_of_the_stored_bytes() {
+        let record = with_digest_of(&module(), &base64.encode(ZIP)).unwrap();
+        assert_eq!(record.digest, Some(env_utils::sha256_digest(ZIP)));
+    }
+
+    #[test]
+    async fn a_record_claiming_other_bytes_is_refused() {
+        let mut claimed = module();
+        claimed.digest = Some(env_utils::sha256_digest(b"something else"));
+
+        let error = with_digest_of(&claimed, &base64.encode(ZIP))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("claims digest"), "{error}");
+    }
+
+    #[test]
+    async fn the_version_and_the_latest_pointer_both_carry_the_digest() {
+        let written = Arc::new(Mutex::new(None));
+        let sink = written.clone();
+        let mut mock = TestCloudProvider::new();
+        mock.expect_upload_file_base64()
+            .returning(|_key: &str, _bucket: &str, _content: &str| Ok(()));
+        mock.expect_transact_write()
+            .returning(move |items: &serde_json::Value| {
+                *sink.lock().unwrap() = Some(items.clone());
+                Ok(())
+            });
+        let handler = GenericCloudHandler::with_provider(Arc::new(mock), None);
+
+        upload_module(&handler, &module(), &base64.encode(ZIP))
+            .await
+            .unwrap();
+
+        let items = written.lock().unwrap().clone().expect("records written");
+        let puts = items.as_array().unwrap();
+        assert_eq!(puts.len(), 2);
+        for put in puts {
+            assert_eq!(
+                put["Put"]["Item"]["digest"],
+                env_utils::sha256_digest(ZIP),
+                "{put}"
+            );
+        }
+    }
+}

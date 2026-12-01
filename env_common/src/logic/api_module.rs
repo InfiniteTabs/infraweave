@@ -458,6 +458,7 @@ pub async fn publish_module_from_zip(
             "{}/{}-{}.zip",
             &module_yaml.metadata.name, &module_yaml.metadata.name, &version
         ), // s3_key -> "{module}/{module}-{version}.zip"
+        digest: None,
         oci_artifact_set,
         stack_data: None,
         version_diff,
@@ -622,11 +623,53 @@ pub async fn get_providers_for_module(
     Ok(providers)
 }
 
+/// The record to store for `zip_base64`, with the digest of those bytes.
+///
+/// The digest is taken here, from the bytes actually stored, so a record can
+/// never describe different bytes than the ones at its `s3_key`, whatever the
+/// caller sent along with it. A record that already claims a digest must claim
+/// this one.
+pub fn with_digest_of(module: &ModuleResp, zip_base64: &str) -> anyhow::Result<ModuleResp> {
+    let zip = base64
+        .decode(zip_base64)
+        .map_err(|e| anyhow!("the module zip is not valid base64: {e}"))?;
+    let digest = env_utils::sha256_digest(&zip);
+    if let Some(claimed) = &module.digest {
+        if claimed != &digest {
+            return Err(anyhow!(
+                "{} {} claims digest {claimed}, but the uploaded zip is {digest}",
+                module.module,
+                module.version
+            ));
+        }
+    }
+    Ok(ModuleResp {
+        digest: Some(digest),
+        ..module.clone()
+    })
+}
+
+/// Versions published before digests were recorded pass unchecked.
+pub fn verify_stored_zip(module: &ModuleResp, zip: &[u8]) -> anyhow::Result<()> {
+    let Some(expected) = &module.digest else {
+        return Ok(());
+    };
+    env_utils::verify_digest(zip, expected).map_err(|e| {
+        anyhow!(
+            "{} {} in storage is not what was published: {e}",
+            module.module,
+            module.version
+        )
+    })
+}
+
 pub async fn upload_module(
     handler: &GenericCloudHandler,
     module: &ModuleResp,
     zip_base64: &String,
 ) -> anyhow::Result<(), anyhow::Error> {
+    let module = &with_digest_of(module, zip_base64)?;
+
     match handler
         .upload_file_base64(&module.s3_key, "modules", zip_base64)
         .await

@@ -101,6 +101,10 @@ pub struct ModuleResp {
     #[serde(default)]
     pub tf_extra_environment_variables: Vec<String>,
     pub s3_key: String,
+    /// `sha256:<hex>` of the zip at `s3_key`. Absent on versions published before digests were
+    /// recorded; those are read without a check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
     pub oci_artifact_set: Option<OciArtifactSet>,
     pub stack_data: Option<ModuleStackData>,
     pub version_diff: Option<ModuleVersionDiff>,

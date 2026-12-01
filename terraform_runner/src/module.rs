@@ -5,17 +5,17 @@ use env_utils::get_module_zip_from_oci_targz;
 use log::{error, info};
 use std::path::Path;
 
-use env_common::{get_modules_download_url, interface::GenericCloudHandler};
+use env_common::{get_modules_download_url, interface::GenericCloudHandler, verify_stored_zip};
 
-#[tracing::instrument(skip_all, fields(s3_key = %s3_key))]
+#[tracing::instrument(skip_all, fields(s3_key = %module.s3_key))]
 pub async fn download_module_zip(
     handler: &GenericCloudHandler,
-    s3_key: &String,
+    module: &ModuleResp,
     destination: &str,
 ) -> Result<(), anyhow::Error> {
-    log::info!("Downloading module zip from {}", s3_key);
+    log::info!("Downloading module zip from {}", module.s3_key);
 
-    let url = match get_modules_download_url(&handler, s3_key).await {
+    let url = match get_modules_download_url(&handler, &module.s3_key).await {
         Ok(url) => url,
         Err(e) => {
             return Err(anyhow::anyhow!("Error: {:?}", e));
@@ -29,6 +29,13 @@ pub async fn download_module_zip(
         Err(e) => {
             return Err(anyhow::anyhow!("Error: {:?}", e));
         }
+    }
+
+    // Checked before unpacking, so content that is not what was published never reaches tofu.
+    let zip = std::fs::read("module.zip")?;
+    verify_stored_zip(module, &zip)?;
+    if let Some(digest) = &module.digest {
+        log::info!("Module zip matches its published digest {}", digest);
     }
 
     match env_utils::unzip_file(Path::new("module.zip"), Path::new(destination)) {
@@ -231,8 +238,24 @@ pub async fn download_module(
         }
     } else {
         log::info!("OCI Artifact Mode is disabled, downloading module zip file...");
-        download_module_zip(handler, &module_from_db.s3_key, "./").await?;
+        if let Err(e) = download_module_zip(handler, module_from_db, "./").await {
+            report_failed_prepare(handler, status_handler, e.to_string()).await?;
+            return Err(e);
+        }
     }
+    Ok(())
+}
+
+async fn report_failed_prepare(
+    handler: &GenericCloudHandler,
+    status_handler: &mut DeploymentStatusHandler<'_>,
+    error_text: String,
+) -> Result<(), anyhow::Error> {
+    status_handler.set_status(DeploymentStatus::FailedPrepare);
+    status_handler.set_event_duration();
+    status_handler.set_error_text(error_text);
+    status_handler.send_event(handler).await;
+    status_handler.send_deployment(handler).await?;
     Ok(())
 }
 
@@ -245,7 +268,9 @@ async fn compare_module_integrity(
     let mut oci_value = serde_json::to_value(module_oci)?;
     let mut db_value = serde_json::to_value(module_from_db)?;
 
-    let ignored_fields = ["timestamp", "oci_artifact_set", "version_diff"];
+    // `digest` describes the zip in the bucket, which the artifact cannot know
+    // about when it is built.
+    let ignored_fields = ["timestamp", "oci_artifact_set", "version_diff", "digest"];
 
     for field in &ignored_fields {
         oci_value.as_object_mut().unwrap().remove(*field);

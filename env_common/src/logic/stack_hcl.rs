@@ -23,6 +23,7 @@ use stack_compose::{
 };
 
 use crate::logic::api_infra::{get_default_cpu, get_default_memory};
+use crate::logic::api_module::verify_stored_zip;
 use crate::logic::api_stack::{
     collect_required_providers, finish_stack_publish, get_stack_manifest, validate_stack_kind,
     validate_stack_name,
@@ -532,6 +533,7 @@ pub async fn publish_stack_hcl(
             "{}/{}-{}.zip",
             stack_manifest.metadata.name, stack_manifest.metadata.name, version
         ),
+        digest: None,
         oci_artifact_set,
         stack_data: Some(ModuleStackData {
             modules: composed
@@ -708,6 +710,7 @@ async fn vendor_modules(
         } else {
             download_from_modules(handler, &module.s3_key).await?
         };
+        verify_stored_zip(module, &zip).map_err(|e| ModuleError::ValidationError(e.to_string()))?;
 
         if module.module_type == "stack" {
             vendor_nested_stack(&zip, module, build_dir)?;

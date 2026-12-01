@@ -1,5 +1,6 @@
 pub mod config_path;
 mod deployment;
+mod digest;
 mod dir;
 mod file;
 mod general;
@@ -25,6 +26,7 @@ mod variables;
 mod versioning;
 
 pub use deployment::{generate_deployment_claim, generate_module_example_deployment};
+pub use digest::{sha256_digest, verify_digest};
 pub use dir::create_temp_dir;
 pub use file::{
     clean_root, copy_dir_recursive, download_zip, download_zip_to_vec, get_terraform_lockfile,
