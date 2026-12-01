@@ -1,4 +1,4 @@
-.PHONY: install uninstall integration-tests build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
+.PHONY: install uninstall integration-tests wasm-check build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
 
 # Where `make install` puts the CLI; PREFIX=/usr/local/bin installs machine-wide.
 PREFIX ?= $(HOME)/.local/bin
@@ -49,6 +49,14 @@ deny:
 
 unit-tests: build-check
 	cargo test --workspace --exclude integration-tests
+
+# The web UI runs stack-compose as WebAssembly. This guards that guarantee:
+# adding an I/O, async-runtime or cloud-SDK dependency to the crate breaks it,
+# and no other check would catch it.
+wasm-check:
+	@echo "Checking stack-compose still builds for wasm32..."
+	rustup target add wasm32-unknown-unknown
+	cargo build -p stack-compose --target wasm32-unknown-unknown
 
 integration-tests: aws-integration-tests azure-integration-tests
 
