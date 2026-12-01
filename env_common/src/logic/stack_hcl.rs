@@ -100,6 +100,13 @@ pub async fn resolve_stack_modules(
     let mut resolved = BTreeMap::new();
 
     for call in &parsed.module_calls {
+        if let ModuleSource::Oci(source) = &call.source {
+            // Left unresolved, the runner would pull it at deploy time.
+            return Err(ModuleError::ValidationError(format!(
+                "module \"{}\" calls {}: publishing stacks with OCI sources is not supported yet",
+                call.name, source.raw
+            )));
+        }
         let ModuleSource::InfraWeave(source) = &call.source else {
             continue;
         };

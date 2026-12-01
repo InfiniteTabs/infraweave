@@ -397,6 +397,14 @@ fn check_versions(parsed: &ParsedStack, diagnostics: &mut Vec<Diagnostic>) {
                     );
                 }
             }
+            ModuleSource::Oci(_) if call.version.is_some() => diagnostics.push(
+                Diagnostic::error(
+                    "version-on-oci-source",
+                    "`version` does not apply to an OCI source; pin it in the address with `?tag=` or `?digest=`",
+                )
+                .at(&call.file)
+                .in_block(module_label(&call.name)),
+            ),
             ModuleSource::Local(_) if call.version.is_some() => diagnostics.push(
                 Diagnostic::error(
                     "version-on-local-source",
@@ -1021,6 +1029,25 @@ output "ids" {
             codes("module \"a\" {\n  source  = \"./a\"\n  version = \"1.0.0\"\n}\n"),
             vec!["version-on-local-source"]
         );
+    }
+
+    #[test]
+    fn an_oci_source_is_pinned_in_its_address_not_by_version() {
+        assert_eq!(
+            codes(
+                r#"
+module "site" {
+  source  = "oci://registry.acme.example/modules/static-site"
+  version = "1.2.0"
+}
+"#
+            ),
+            vec!["version-on-oci-source"]
+        );
+        assert!(codes(
+            r#"module "site" { source = "oci://registry.acme.example/modules/static-site?tag=1.2.0" }"#
+        )
+        .is_empty());
     }
 
     #[test]
