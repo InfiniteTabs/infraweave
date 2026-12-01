@@ -8,9 +8,9 @@ use env_defs::{
 use env_utils::{
     convert_module_example_variables_to_camel_case, copy_dir_recursive,
     generate_module_example_deployment, get_providers_from_lockfile, get_terraform_lockfile,
-    get_tf_required_providers_from_tf_files, get_timestamp, merge_json_dicts, read_tf_from_zip,
-    run_terraform_provider_lock, semver_parse, tempdir, validate_module_schema,
-    validate_tf_backend_not_set, validate_tf_extra_environment_variables,
+    get_tf_required_providers_from_tf_files, get_timestamp, merge_json_dicts,
+    read_tf_files_from_zip, read_tf_from_zip, run_terraform_provider_lock, semver_parse, tempdir,
+    validate_module_schema, validate_tf_backend_not_set, validate_tf_extra_environment_variables,
     verify_output_name_roundtrip, verify_variable_name_roundtrip, zero_pad_semver,
 };
 use futures::stream::{self, StreamExt};
@@ -18,10 +18,12 @@ use futures::stream::{self, StreamExt};
 use hcl::expr::Variable;
 use hcl::{Block, Body};
 use log::{debug, info, warn};
+use stack_compose::{parse_module_source, ModuleSource};
 use std::collections::HashMap;
 use std::{cmp::Ordering, path::Path};
 
 use crate::logic::api_provider::upload_provider_cache;
+use crate::logic::stack_hcl::compose_config;
 use crate::logic::tf_input_resolver::TfInputResolver;
 use crate::logic::tf_provider_mgmt::TfProviderMgmt;
 use crate::logic::tf_root_module::{module_block, providers, variables};
@@ -258,6 +260,58 @@ fn validate_providers(tf_providers: &Vec<ProviderResp>) {
     }
 }
 
+/// A call to a published InfraWeave module is refused, since nothing resolves it when deployed;
+/// a remote call is a warning, since every deployment downloads it again.
+pub fn check_module_calls(files: &[(String, String)]) -> Result<Vec<String>, ModuleError> {
+    let config = compose_config();
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    for (path, contents) in files {
+        let body = match hcl::parse(contents) {
+            Ok(body) => body,
+            Err(e) => {
+                warnings.push(format!(
+                    "could not read {path} to check its module calls: {e}"
+                ));
+                continue;
+            }
+        };
+        for block in body.blocks().filter(|b| b.identifier() == "module") {
+            let name = block.labels().first().map(|l| l.as_str()).unwrap_or("?");
+            let Some(hcl::Expression::String(source)) = block
+                .body()
+                .attributes()
+                .find(|a| a.key() == "source")
+                .map(|a| a.expr())
+            else {
+                continue;
+            };
+            match parse_module_source(source, &config) {
+                Ok(ModuleSource::Local(_)) => {}
+                Ok(ModuleSource::InfraWeave(_)) => errors.push(format!(
+                    "module \"{name}\" in {path} calls the published module \"{source}\". A module \
+                     cannot call published modules, because nothing resolves them when it is \
+                     deployed. Publish it as a stack (stack.yaml) instead, which vendors the \
+                     modules it calls."
+                )),
+                Ok(ModuleSource::Foreign(_)) => warnings.push(format!(
+                    "module \"{name}\" in {path} calls \"{source}\", which every deployment \
+                     downloads again during tofu init. Copy it into the module and call it by a \
+                     relative path to publish exactly this code."
+                )),
+                Err(e) => errors.push(format!("module \"{name}\" in {path}: {e}")),
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(warnings)
+    } else {
+        Err(ModuleError::ValidationError(errors.join("\n")))
+    }
+}
+
 pub async fn publish_module_from_zip(
     handler: &GenericCloudHandler,
     mut module_yaml: ModuleManifest,
@@ -280,6 +334,12 @@ pub async fn publish_module_from_zip(
             println!("{}", error);
             std::process::exit(1);
         }
+    }
+
+    let tf_files =
+        read_tf_files_from_zip(zip_file).map_err(|e| ModuleError::ZipError(e.to_string()))?;
+    for warning in check_module_calls(&tf_files)? {
+        println!("Warning: {warning}");
     }
 
     let tf_providers: Vec<ProviderResp> = get_providers_for_module(handler, &module_yaml).await?;

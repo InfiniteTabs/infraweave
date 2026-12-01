@@ -191,3 +191,88 @@ mod test_module_digest {
         }
     }
 }
+
+mod test_module_calls {
+    use crate::logic::api_module::check_module_calls;
+
+    fn files(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+        entries
+            .iter()
+            .map(|(path, contents)| (path.to_string(), contents.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn relative_calls_travel_with_the_module() {
+        let warnings = check_module_calls(&files(&[
+            (
+                "main.tf",
+                r#"module "s3bucket" { source = "./S3Bucket-0.0.56" }"#,
+            ),
+            (
+                "S3Bucket-0.0.56/main.tf",
+                r#"module "policy" { source = "./modules/policy" }"#,
+            ),
+        ]))
+        .unwrap();
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_published_module_call_is_refused_with_the_way_out() {
+        let error = check_module_calls(&files(&[(
+            "S3Bucket-0.0.56/main.tf",
+            r#"
+module "inner" {
+  source  = "registry.acme.example/module/s3bucket/aws"
+  version = "0.0.56"
+}
+"#,
+        )]))
+        .unwrap_err()
+        .to_string();
+
+        assert!(
+            error.contains("module \"inner\" in S3Bucket-0.0.56/main.tf"),
+            "{error}"
+        );
+        assert!(error.contains("stack.yaml"), "{error}");
+    }
+
+    #[test]
+    fn the_shorthand_for_a_published_module_is_refused_too() {
+        let result = check_module_calls(&files(&[(
+            "S3Bucket-0.0.56/main.tf",
+            r#"module "inner" { source = "infraweave::dev/s3bucket/0.1.0-dev" }"#,
+        )]));
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_remote_call_is_reported_rather_than_refused() {
+        // The runner can reach these, so refusing them would break modules that deploy fine.
+        let warnings = check_module_calls(&files(&[(
+            "Network-1.0.0/main.tf",
+            r#"
+module "vpc" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = "5.0.0"
+}
+
+module "peering" {
+  source = "git::https://example.com/peering.git?ref=v1.2.0"
+}
+"#,
+        )]))
+        .unwrap();
+
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(
+            warnings[0].contains("module \"vpc\" in Network-1.0.0/main.tf"),
+            "{warnings:?}"
+        );
+        assert!(warnings[1].contains("git::https://"), "{warnings:?}");
+    }
+}
