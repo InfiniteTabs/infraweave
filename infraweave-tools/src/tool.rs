@@ -22,4 +22,9 @@ pub struct ToolDef {
 pub trait Tool: Send + Sync {
     fn def(&self) -> ToolDef;
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String>;
+
+    /// Whether calling this changes something the user owns, so a client can confirm it first.
+    fn writes(&self) -> bool {
+        false
+    }
 }

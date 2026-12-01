@@ -11,8 +11,11 @@ mod projects;
 mod stacks;
 mod topology;
 
-/// The full curated tool registry used by both the chat backend and the MCP
-/// server. Add new tools here as they're implemented.
+#[cfg(feature = "authoring")]
+mod authoring;
+
+/// Tools for questions about the catalog and deployments. The authoring tools are left out: without
+/// a module open they can only fail, and a model offered a tool tries it.
 pub fn registry() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(modules::ListModules),
@@ -36,9 +39,30 @@ pub fn registry() -> Vec<Box<dyn Tool>> {
     ]
 }
 
+#[cfg(feature = "authoring")]
+pub fn authoring_tools() -> Vec<Box<dyn Tool>> {
+    vec![
+        Box::new(authoring::ReadModule),
+        Box::new(authoring::AddModuleFor),
+        Box::new(authoring::AddModuleCall),
+        Box::new(authoring::SetModuleInput),
+        Box::new(authoring::ExposeModuleInput),
+        Box::new(authoring::SetModuleRepeat),
+        Box::new(authoring::DeclareVariable),
+        Box::new(authoring::DeclareOutput),
+        Box::new(authoring::SetLocal),
+        Box::new(authoring::ConsolidateInputs),
+        Box::new(authoring::RemoveBlock),
+        Box::new(authoring::WriteModuleFile),
+        Box::new(authoring::WriteModuleManifest),
+        Box::new(authoring::OrganizeModule),
+        Box::new(authoring::ValidateModule),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
-    use super::registry;
+    use super::*;
 
     /// Prompt caching is a prefix match over `tools -> system -> messages`.
     /// Reordering the registry silently destroys the cache hit rate, so the
@@ -69,5 +93,28 @@ mod tests {
                 "list_providers",
             ]
         );
+    }
+
+    #[test]
+    fn only_the_tools_that_change_a_module_say_they_write() {
+        for tool in registry() {
+            assert!(
+                !tool.writes(),
+                "`{}` answers questions and should not claim to write",
+                tool.def().name
+            );
+        }
+    }
+
+    #[cfg(feature = "authoring")]
+    #[test]
+    fn the_authoring_tools_that_only_look_are_not_marked_as_writing() {
+        let readers: Vec<&str> = authoring_tools()
+            .iter()
+            .filter(|tool| !tool.writes())
+            .map(|tool| tool.def().name)
+            .collect();
+
+        assert_eq!(readers, vec!["read_module_draft", "validate_module_draft"]);
     }
 }

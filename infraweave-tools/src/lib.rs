@@ -7,13 +7,24 @@
 //! The same registry is consumed by:
 //!   - `infraweave-chat` (Bedrock / Anthropic / OpenAI tool use)
 //!   - `infraweave-mcp` (stdio MCP server for IDE clients)
+//!
+//! The `authoring` feature adds tools that edit a module ([`Draft`]) through `stack-compose`.
 
 mod client;
 mod context;
 mod tool;
 mod tools;
 
+#[cfg(feature = "authoring")]
+mod draft;
+
 pub use client::ApiClient;
 pub use context::ToolContext;
 pub use tool::{Tool, ToolDef};
 pub use tools::registry;
+
+#[cfg(feature = "authoring")]
+pub use tools::authoring_tools;
+
+#[cfg(feature = "authoring")]
+pub use draft::{Draft, DraftFile};

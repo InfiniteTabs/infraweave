@@ -11,9 +11,16 @@ use tokio::fs;
 
 /// Run the MCP server on stdio. Blocks until the client disconnects.
 ///
+/// Without `module_dir` only the read tools are served, as there is nowhere sensible to write.
+///
 /// CRITICAL: stdout is reserved for MCP JSON-RPC; never `println!` here.
-pub async fn run_mcp_server() -> anyhow::Result<()> {
-    infraweave_mcp::run().await
+pub async fn run_mcp_server(module_dir: Option<PathBuf>) -> anyhow::Result<()> {
+    let module_dir = module_dir.map(|dir| {
+        // `--dir .` is common, and messages and the draft should carry an absolute path.
+        dir.canonicalize().unwrap_or(dir)
+    });
+
+    infraweave_mcp::run_with(infraweave_mcp::Options { module_dir }).await
 }
 
 fn get_mcp_setup_info() -> anyhow::Result<PathBuf> {
@@ -67,10 +74,11 @@ pub async fn setup_vscode() -> anyhow::Result<()> {
         json!({})
     };
 
+    // VS Code expands `${workspaceFolder}`, so the tools edit whichever project is open.
     let mcp_config = json!({
         "type": "stdio",
         "command": exe_path.to_string_lossy(),
-        "args": ["mcp"],
+        "args": ["mcp", "--dir", "${workspaceFolder}"],
     });
 
     if config.get("servers").is_none() {
@@ -86,6 +94,7 @@ pub async fn setup_vscode() -> anyhow::Result<()> {
 
     println!("\nSuccessfully configured InfraWeave MCP server in VS Code.");
     println!("\nAdded at: servers.infraweave");
+    println!("The module tools edit the .tf files in the open workspace folder.");
     println!("\nRestart VS Code to activate.");
     Ok(())
 }
@@ -147,6 +156,18 @@ pub async fn setup_claude() -> anyhow::Result<()> {
 
     println!("\nSuccessfully configured InfraWeave MCP server in Claude Desktop.");
     println!("\nAdded at: mcpServers.infraweave");
+    // Claude Desktop has no project directory to point the authoring tools at.
+    println!("Read-only: to write modules, use a coding agent in the module's directory:");
+    println!("{}", agent_setup_hint());
     println!("\nRestart Claude Desktop to activate.");
     Ok(())
+}
+
+/// Claude Code and Codex start an MCP server in the project directory, so `--dir .` is enough.
+pub fn agent_setup_hint() -> String {
+    [
+        "  Claude Code:  claude mcp add infraweave -- infraweave mcp --dir .",
+        "  Codex:        codex mcp add infraweave -- infraweave mcp --dir .",
+    ]
+    .join("\n")
 }

@@ -17,5 +17,8 @@ rmcp = { version = "3.4.0", features = ["transport-io"] }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 serde_json = { workspace = true }
-infraweave-tools = { path = "../infraweave-tools" }
+# With `authoring`, so an agent in a terminal can write a module and not only
+# read about one. The tools are the same ones the builder page holds.
+infraweave-tools = { path = "../infraweave-tools", features = ["authoring"] }
+stack-compose = { path = "../stack-compose" }
 env_utils = { path = "../utils" }
