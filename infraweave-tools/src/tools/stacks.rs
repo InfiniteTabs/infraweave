@@ -6,8 +6,8 @@ use std::fmt::Write;
 
 use super::archive_diff;
 use super::common::{
-    get_all_pages, incomplete_note, latest_by_semver, opt_str, tied_note, track,
-    truncated_versions_note,
+    canonical_id, get_all_pages, incomplete_note, latest_by_semver, no_such_published, opt_str,
+    tied_note, track, truncated_versions_note,
 };
 use super::modules::{deprecated_notice, deprecated_tag, no_versions_message, with_deprecated};
 use crate::{Tool, ToolContext, ToolDef};
@@ -113,7 +113,8 @@ impl Tool for DescribeStack {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let stack = opt_str(&args, "stack").context("`stack` is required")?;
+        let stack = canonical_id(opt_str(&args, "stack").context("`stack` is required")?);
+        let stack = stack.as_str();
         let track = track(&args, ctx)?;
 
         let (resp, tied, complete): (ModuleResp, usize, bool) = if let Some(v) =
@@ -129,8 +130,15 @@ impl Tool for DescribeStack {
             let path = with_deprecated(&format!("/api/v1/stacks/versions/{track}/{stack}"), &args);
             let (rows, complete) = get_all_pages(ctx, &path).await?;
             let versions: Vec<ModuleResp> = serde_json::from_value(Value::Array(rows))?;
-            let latest = latest_by_semver(versions, |s| &s.version, |s| &s.timestamp)
-                .with_context(|| no_versions_message("stack", stack, &track, &args))?;
+            let Some(latest) = latest_by_semver(versions, |s| &s.version, |s| &s.timestamp) else {
+                return Err(no_such_published(
+                    ctx,
+                    "/api/v1/stacks",
+                    stack,
+                    no_versions_message("stack", stack, &track, &args),
+                )
+                .await);
+            };
             (latest.item, latest.tied, complete)
         };
 
@@ -233,7 +241,8 @@ impl Tool for DiffStackVersions {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let stack = opt_str(&args, "stack").context("`stack` is required")?;
+        let stack = canonical_id(opt_str(&args, "stack").context("`stack` is required")?);
+        let stack = stack.as_str();
         let previous_version =
             opt_str(&args, "previous_version").context("`previous_version` is required")?;
         let version = opt_str(&args, "version").context("`version` is required")?;

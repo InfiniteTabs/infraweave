@@ -6,8 +6,8 @@ use std::fmt::Write;
 
 use super::archive_diff;
 use super::common::{
-    get_all_pages, incomplete_note, latest_by_semver, opt_bool, opt_str, tied_note, track,
-    truncated_versions_note,
+    canonical_id, get_all_pages, incomplete_note, latest_by_semver, no_such_published, opt_bool,
+    opt_str, tied_note, track, truncated_versions_note,
 };
 use crate::{Tool, ToolContext, ToolDef};
 
@@ -73,11 +73,12 @@ impl Tool for ListModules {
             } else {
                 m.description.as_str()
             };
+            // Id first: every other tool takes the id, and callers pass back what leads.
             let _ = writeln!(
                 out,
-                "- **{}** `{}` (track: {}, version: {}){} - {}",
-                m.module_name,
+                "- `{}` (name: {}, track: {}, version: {}){} - {}",
                 m.module,
+                m.module_name,
                 m.track,
                 m.version,
                 deprecated_tag(m),
@@ -118,28 +119,34 @@ impl Tool for DescribeModule {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let module = opt_str(&args, "module")
-            .context("`module` is required")?
-            .to_string();
+        let module = canonical_id(opt_str(&args, "module").context("`module` is required")?);
         let track = track(&args, ctx)?;
 
-        let (module_resp, tied, complete): (ModuleResp, usize, bool) =
-            if let Some(v) = opt_str(&args, "version") {
-                let resp = serde_json::from_value(
-                    ctx.api
-                        .get_json(&format!("/api/v1/module/{track}/{module}/{v}"))
-                        .await?,
-                )?;
-                (resp, 1, true)
-            } else {
-                let path =
-                    with_deprecated(&format!("/api/v1/modules/versions/{track}/{module}"), &args);
-                let (rows, complete) = get_all_pages(ctx, &path).await?;
-                let versions: Vec<ModuleResp> = serde_json::from_value(Value::Array(rows))?;
-                let latest = latest_by_semver(versions, |m| &m.version, |m| &m.timestamp)
-                    .with_context(|| no_versions_message("module", &module, &track, &args))?;
-                (latest.item, latest.tied, complete)
+        let (module_resp, tied, complete): (ModuleResp, usize, bool) = if let Some(v) =
+            opt_str(&args, "version")
+        {
+            let resp = serde_json::from_value(
+                ctx.api
+                    .get_json(&format!("/api/v1/module/{track}/{module}/{v}"))
+                    .await?,
+            )?;
+            (resp, 1, true)
+        } else {
+            let path =
+                with_deprecated(&format!("/api/v1/modules/versions/{track}/{module}"), &args);
+            let (rows, complete) = get_all_pages(ctx, &path).await?;
+            let versions: Vec<ModuleResp> = serde_json::from_value(Value::Array(rows))?;
+            let Some(latest) = latest_by_semver(versions, |m| &m.version, |m| &m.timestamp) else {
+                return Err(no_such_published(
+                    ctx,
+                    "/api/v1/modules",
+                    &module,
+                    no_versions_message("module", &module, &track, &args),
+                )
+                .await);
             };
+            (latest.item, latest.tied, complete)
+        };
 
         Ok(format!(
             "{}{}{}",
@@ -178,7 +185,8 @@ impl Tool for DiffModuleVersions {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<String> {
-        let module = opt_str(&args, "module").context("`module` is required")?;
+        let module = canonical_id(opt_str(&args, "module").context("`module` is required")?);
+        let module = module.as_str();
         let previous_version =
             opt_str(&args, "previous_version").context("`previous_version` is required")?;
         let version = opt_str(&args, "version").context("`version` is required")?;
