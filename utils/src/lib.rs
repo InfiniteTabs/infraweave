@@ -1,6 +1,7 @@
 pub mod config_path;
 mod container;
 mod deployment;
+mod digest;
 mod dir;
 mod docker_pull;
 mod file;
@@ -28,6 +29,7 @@ mod versioning;
 
 pub use container::check_for_container_runtime;
 pub use deployment::{generate_deployment_claim, generate_module_example_deployment};
+pub use digest::{sha256_digest, verify_digest};
 pub use dir::create_temp_dir;
 pub use docker_pull::{pull_image, registry_credentials};
 pub use file::{
