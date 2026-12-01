@@ -18,12 +18,17 @@
 //! track, `0.0.2` is stable — which is where InfraWeave has always encoded it.
 //! See [`crate::version::track_of_constraint`]. The shorthand keeps its track
 //! segment, since that spelling is ours to define.
+//!
+//! A module package in any OCI registry is called as OpenTofu 1.10 spells it:
+//! `source = "oci://<registry>/<repository>?tag=<tag>"`.
 
 use serde::{Deserialize, Serialize};
 
 use crate::ComposeConfig;
 
 pub const INFRAWEAVE_SCHEME: &str = "infraweave::";
+
+pub const OCI_SCHEME: &str = "oci://";
 
 /// Marks a registry address as InfraWeave's: `<host>/module/<name>/<system>`.
 pub const MODULE_NAMESPACE: &str = "module";
@@ -36,6 +41,8 @@ pub const DEFAULT_SYSTEM: &str = "infraweave";
 pub enum ModuleSource {
     /// Resolved and vendored at publish time.
     InfraWeave(InfraWeaveSource),
+    /// Pulled and vendored at publish time.
+    Oci(OciSource),
     /// A relative path inside the stack directory; travels in the zip as-is.
     Local(String),
     /// Git, https or the public registry; rejected at publish, since `tofu init` runs offline.
@@ -57,9 +64,39 @@ pub struct InfraWeaveSource {
     pub raw: String,
 }
 
+/// Written as OpenTofu 1.10+ writes it, so the same `source` works in plain OpenTofu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OciSource {
+    /// Host, with its port if it has one.
+    pub registry: String,
+    pub repository: String,
+    pub subdir: Option<String>,
+    pub reference: OciReference,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum OciReference {
+    /// Resolved to a digest at publish; `latest` when the address names no tag or digest.
+    Tag(String),
+    Digest(String),
+}
+
+impl OciSource {
+    pub fn name(&self) -> &str {
+        self.repository
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.repository)
+    }
+}
+
 /// Sources that are not InfraWeave's come back as [`ModuleSource::Foreign`], not as an error.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
+    #[error("source \"{raw}\" is not a valid OCI address: {reason}")]
+    InvalidOci { raw: String, reason: String },
     #[error("source \"{0}\" is not a valid InfraWeave module source; expected \"infraweave::<track>/<module>\" or \"infraweave::<track>/<module>/<version>\"")]
     MalformedShorthand(String),
     #[error("source \"{raw}\" has an empty {segment} segment")]
@@ -69,6 +106,10 @@ pub enum SourceError {
 pub fn parse_module_source(raw: &str, cfg: &ComposeConfig) -> Result<ModuleSource, SourceError> {
     if let Some(rest) = raw.strip_prefix(INFRAWEAVE_SCHEME) {
         return parse_shorthand(raw, rest);
+    }
+
+    if let Some(rest) = raw.strip_prefix(OCI_SCHEME) {
+        return parse_oci(raw, rest).map(ModuleSource::Oci);
     }
 
     if raw.starts_with("./") || raw.starts_with("../") {
@@ -168,10 +209,144 @@ fn parse_shorthand(raw: &str, rest: &str) -> Result<ModuleSource, SourceError> {
     }))
 }
 
+/// `<registry>/<repository>[//<subdir>][?tag=<tag> | ?digest=<digest>]`, after `oci://`.
+fn parse_oci(raw: &str, rest: &str) -> Result<OciSource, SourceError> {
+    let invalid = |reason: &str| SourceError::InvalidOci {
+        raw: raw.to_string(),
+        reason: reason.to_string(),
+    };
+
+    let (location, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (address, subdir) = match location.split_once("//") {
+        Some((address, subdir)) => (address, Some(subdir.trim_end_matches('/'))),
+        None => (location, None),
+    };
+    let Some((registry, repository)) = address.split_once('/') else {
+        return Err(invalid("expected oci://<registry>/<repository>"));
+    };
+    if registry.is_empty() || repository.is_empty() || repository.ends_with('/') {
+        return Err(invalid("expected oci://<registry>/<repository>"));
+    }
+    if subdir == Some("") {
+        return Err(invalid("the `//` sub-directory is empty"));
+    }
+
+    let mut tag = None;
+    let mut digest = None;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        match pair.split_once('=') {
+            Some(("tag", value)) if !value.is_empty() => tag = Some(value),
+            Some(("digest", value)) if !value.is_empty() => digest = Some(value),
+            Some(("tag" | "digest", _)) => return Err(invalid("`tag` and `digest` need a value")),
+            _ => {
+                return Err(invalid(&format!(
+                    "unknown argument `{pair}`; only `tag` or `digest` can be given"
+                )))
+            }
+        }
+    }
+
+    let reference = match (tag, digest) {
+        (Some(_), Some(_)) => {
+            return Err(invalid(
+                "only one of `tag` and `digest` can be given, as in OpenTofu",
+            ))
+        }
+        (None, Some(digest)) => {
+            // Publishing verifies the manifest against this; registries address them by sha256.
+            let well_formed = digest.strip_prefix("sha256:").is_some_and(|hex| {
+                hex.len() == 64 && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+            });
+            if !well_formed {
+                return Err(invalid(
+                    "`digest` must be `sha256:` followed by 64 lowercase hex characters",
+                ));
+            }
+            OciReference::Digest(digest.to_string())
+        }
+        (Some(tag), None) => OciReference::Tag(tag.to_string()),
+        (None, None) => OciReference::Tag("latest".to_string()),
+    };
+
+    Ok(OciSource {
+        registry: registry.to_string(),
+        repository: repository.to_string(),
+        subdir: subdir.map(str::to_string),
+        reference,
+        raw: raw.to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pretty_assertions::assert_eq;
+
+    fn oci(raw: &str) -> OciSource {
+        match parse_module_source(raw, &cfg()).unwrap() {
+            ModuleSource::Oci(source) => source,
+            other => panic!("{raw} parsed as {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_oci_address_names_registry_repository_and_tag() {
+        let source = oci("oci://registry.acme.example:5000/modules/static-site?tag=1.2.0");
+        assert_eq!(source.registry, "registry.acme.example:5000");
+        assert_eq!(source.repository, "modules/static-site");
+        assert_eq!(source.name(), "static-site");
+        assert_eq!(source.reference, OciReference::Tag("1.2.0".to_string()));
+        assert_eq!(source.subdir, None);
+    }
+
+    #[test]
+    fn an_oci_address_without_tag_or_digest_asks_for_latest() {
+        let source = oci("oci://registry.acme.example/modules/static-site");
+        assert_eq!(source.reference, OciReference::Tag("latest".to_string()));
+    }
+
+    #[test]
+    fn an_oci_address_can_pin_a_digest_and_name_a_subdirectory() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let source = oci(&format!(
+            "oci://registry.acme.example/net//modules/vpc?digest={digest}"
+        ));
+        assert_eq!(source.repository, "net");
+        assert_eq!(source.subdir.as_deref(), Some("modules/vpc"));
+        assert_eq!(source.reference, OciReference::Digest(digest));
+    }
+
+    #[test]
+    fn an_oci_address_with_both_tag_and_digest_is_refused() {
+        let raw = format!(
+            "oci://registry.acme.example/net?tag=1&digest=sha256:{}",
+            "a".repeat(64)
+        );
+        assert!(matches!(
+            parse_module_source(&raw, &cfg()),
+            Err(SourceError::InvalidOci { .. })
+        ));
+    }
+
+    #[test]
+    fn malformed_oci_addresses_are_refused() {
+        for raw in [
+            "oci://registry.acme.example",
+            "oci:///net",
+            "oci://registry.acme.example/net?version=1",
+            "oci://registry.acme.example/net?digest=sha256:abc",
+            "oci://registry.acme.example/net?tag=",
+            "oci://registry.acme.example/net//?tag=1",
+        ] {
+            assert!(
+                matches!(
+                    parse_module_source(raw, &cfg()),
+                    Err(SourceError::InvalidOci { .. })
+                ),
+                "{raw}"
+            );
+        }
+    }
 
     fn cfg() -> ComposeConfig {
         ComposeConfig {
