@@ -1,4 +1,36 @@
-.PHONY: integration-tests build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
+.PHONY: install uninstall integration-tests build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
+
+# Where `make install` puts the CLI; PREFIX=/usr/local/bin installs machine-wide.
+PREFIX ?= $(HOME)/.local/bin
+
+# The cargo binary is `cli`; it is installed as `infraweave`, the command the VS Code
+# extension looks for.
+install:
+	@echo "Building the CLI (release)..."
+	cargo build --release -p cli
+	@mkdir -p "$(PREFIX)"
+	@if [ -e "$(PREFIX)/infraweave" ]; then \
+		echo "Replacing the existing $$("$(PREFIX)/infraweave" --version 2>/dev/null || echo 'binary') at $(PREFIX)/infraweave"; \
+	fi
+	@install -m 0755 target/release/cli "$(PREFIX)/infraweave"
+	@echo ""
+	@echo "Installed $$("$(PREFIX)/infraweave" --version) to $(PREFIX)/infraweave"
+	@found=$$(command -v infraweave 2>/dev/null || true); \
+	if [ -z "$$found" ]; then \
+		echo ""; \
+		echo "$(PREFIX) is not on your PATH yet. Add it, then start a new shell:"; \
+		echo "  echo 'export PATH=\"$(PREFIX):\$$PATH\"' >> ~/.zshrc"; \
+	elif [ "$$found" != "$(PREFIX)/infraweave" ]; then \
+		echo ""; \
+		echo "Careful: the infraweave on your PATH is $$found, which is not the one"; \
+		echo "just installed. Either remove it, or put $(PREFIX) earlier on PATH."; \
+	else \
+		echo "'infraweave' now runs what you just built."; \
+	fi
+
+uninstall:
+	@rm -f "$(PREFIX)/infraweave"
+	@echo "Removed $(PREFIX)/infraweave"
 
 generate-cli-docs:
 	@echo "Generating CLI documentation..."
