@@ -4,7 +4,7 @@ pub mod http_auth;
 pub use client::{
     get_token_identity, http_check_deployment_progress, http_deprecate_module,
     http_deprecate_stack, http_describe_deployment, http_download_module_zip,
-    http_download_provider, http_get_all_latest_modules, http_get_all_latest_providers,
+    http_download_provider, http_get, http_get_all_latest_modules, http_get_all_latest_providers,
     http_get_all_latest_stacks, http_get_all_projects, http_get_all_versions_for_module,
     http_get_all_versions_for_stack, http_get_change_record, http_get_deployments, http_get_events,
     http_get_job_status, http_get_latest_module_version, http_get_latest_provider_version,
