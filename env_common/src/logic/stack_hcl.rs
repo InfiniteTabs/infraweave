@@ -17,9 +17,10 @@ use env_utils::{
 };
 use log::info;
 use stack_compose::{
-    compose_with, version, AuthoringMode, ComposeConfig, Composition, ExposedInput, ModuleKind,
-    ModuleSource, ModuleVariable, OutputDetail, ParsedStack, ResolvedModule, ReturnedOutput,
-    SourceFile, StackInterface, REGISTRY_HOSTS_ENV,
+    compose_with, parse_module_source, version, AuthoringMode, ComposeConfig, Composition,
+    ExposedInput, ModuleCall, ModuleKind, ModuleSource, ModuleVariable, OciReference, OciSource,
+    OutputDetail, ParsedStack, ResolvedModule, ReturnedOutput, SourceFile, StackInterface,
+    REGISTRY_HOSTS_ENV,
 };
 
 use crate::logic::api_infra::{get_default_cpu, get_default_memory};
@@ -28,6 +29,7 @@ use crate::logic::api_stack::{
     collect_required_providers, finish_stack_publish, get_stack_manifest, validate_stack_kind,
     validate_stack_name,
 };
+use crate::logic::oci_module::{pull_module_package, OciModulePackage};
 use crate::logic::tf_provider_mgmt::TfProviderMgmt;
 use crate::logic::utils::ensure_track_matches_version;
 use crate::{errors::ModuleError, interface::GenericCloudHandler};
@@ -83,29 +85,31 @@ pub fn parse_stack_directory(manifest_path: &Path) -> Result<ParsedStack, Module
 
 pub struct ResolvedCall {
     pub resolved: ResolvedModule,
-    /// The full catalog entry, needed to download the code and record
-    /// `stack_data`.
+    /// For an OCI call, the same record built from the package.
     pub module: ModuleResp,
+    pub oci: Option<OciCall>,
 }
 
-/// Resolves every InfraWeave module call in the stack against the catalog.
-///
-/// Calls are resolved one at a time rather than concurrently: a stack has a
-/// handful of modules, and resolving in declaration order means the first error
-/// a user sees is the first problem in their file.
+/// An `oci://` call, with its package pulled and checked.
+pub struct OciCall {
+    pub source: OciSource,
+    pub package: OciModulePackage,
+}
+
+/// Resolves in declaration order, not concurrently, so the first error is the first problem in
+/// the file. `stack_providers` (from `stack.yaml`) go to packages that name none of their own.
 pub async fn resolve_stack_modules(
     handler: &GenericCloudHandler,
     parsed: &ParsedStack,
+    stack_providers: &[String],
 ) -> Result<BTreeMap<String, ResolvedCall>, ModuleError> {
     let mut resolved = BTreeMap::new();
 
     for call in &parsed.module_calls {
         if let ModuleSource::Oci(source) = &call.source {
-            // Left unresolved, the runner would pull it at deploy time.
-            return Err(ModuleError::ValidationError(format!(
-                "module \"{}\" calls {}: publishing stacks with OCI sources is not supported yet",
-                call.name, source.raw
-            )));
+            let oci = resolve_oci_call(handler, call, source, stack_providers).await?;
+            resolved.insert(call.name.clone(), oci);
+            continue;
         }
         let ModuleSource::InfraWeave(source) = &call.source else {
             continue;
@@ -125,11 +129,190 @@ pub async fn resolve_stack_modules(
             ResolvedCall {
                 resolved: to_resolved_module(&module),
                 module,
+                oci: None,
             },
         );
     }
 
     Ok(resolved)
+}
+
+/// Pulls an `oci://` call's package and describes it the way the catalog
+/// describes a module, so composition, provider wiring and the stack record
+/// treat it like any other call.
+///
+/// The interface is read from the package's own `.tf`. Its providers come from
+/// a `module.yaml` in the package when it has one, and from `stack.yaml`
+/// otherwise; a package that needs providers when neither names any is refused,
+/// since it would deploy with unconfigured providers.
+async fn resolve_oci_call(
+    handler: &GenericCloudHandler,
+    call: &ModuleCall,
+    source: &OciSource,
+    stack_providers: &[String],
+) -> Result<ResolvedCall, ModuleError> {
+    let package = pull_module_package(source).await?;
+    let files = env_utils::read_tf_files_from_zip(&package.zip)
+        .map_err(|e| ModuleError::ZipError(format!("{}: {e}", source.raw)))?;
+    check_package_is_closed(source, &files)?;
+
+    let dir = source.subdir.clone().unwrap_or_default();
+    let tf_content = files
+        .iter()
+        .filter(|(path, _)| {
+            Path::new(path)
+                .parent()
+                .is_some_and(|parent| parent == Path::new(&dir))
+        })
+        .map(|(_, contents)| contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if tf_content.is_empty() {
+        return Err(ModuleError::ValidationError(format!(
+            "{} has no .tf files in {}",
+            source.raw,
+            if dir.is_empty() { "its root" } else { &dir }
+        )));
+    }
+    let body = hcl::parse(&tf_content)
+        .map_err(|e| ModuleError::HclStackParseError(format!("{}: {e}", source.raw)))?;
+
+    let declared: Vec<TfVariable> = body
+        .blocks()
+        .filter(|block| block.identifier() == "variable")
+        .map(TfVariable::try_from)
+        .collect::<Result<_, _>>()?;
+    let (environment, tf_variables): (Vec<TfVariable>, Vec<TfVariable>) = declared
+        .into_iter()
+        .partition(|variable| variable.name.starts_with("INFRAWEAVE_"));
+    let tf_outputs = body
+        .blocks()
+        .filter(|block| block.identifier() == "output")
+        .map(TfOutput::from_block)
+        .collect::<Result<Vec<_>, _>>()?;
+    let required =
+        env_utils::get_tf_required_providers_from_tf_files(&tf_content).unwrap_or_default();
+
+    let own_manifest = package_module_manifest(&package.zip, &dir);
+    let provider_names: Vec<String> = match &own_manifest {
+        Some(manifest) => manifest
+            .spec
+            .providers
+            .iter()
+            .map(|p| p.name.clone())
+            .collect(),
+        None => stack_providers.to_vec(),
+    };
+    if provider_names.is_empty() && !required.is_empty() {
+        return Err(ModuleError::ValidationError(format!(
+            "module \"{}\" ({}) needs {}, but no published provider is named for it. Name the \
+             providers in stack.yaml, for example:\n  providers:\n    - name: aws-6",
+            call.name,
+            source.raw,
+            required
+                .iter()
+                .map(|provider| provider.source.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    let tf_providers = fetch_providers(handler, &provider_names).await?;
+
+    let mut manifest = own_manifest.unwrap_or_default();
+    manifest.spec.providers = provider_names
+        .iter()
+        .map(|name| Provider { name: name.clone() })
+        .collect();
+    let module = ModuleResp {
+        module: source.name().to_string(),
+        module_name: source.name().to_string(),
+        module_type: "module".to_string(),
+        version: match &source.reference {
+            OciReference::Tag(tag) => tag.clone(),
+            OciReference::Digest(digest) => digest.clone(),
+        },
+        manifest,
+        tf_variables,
+        tf_outputs,
+        tf_providers,
+        tf_required_providers: required,
+        tf_extra_environment_variables: environment.into_iter().map(|v| v.name).collect(),
+        digest: Some(package.digest.clone()),
+        ..Default::default()
+    };
+    let mut resolved = to_resolved_module(&module);
+    resolved.vendor_path = Some(source.vendor_path(&package.digest));
+
+    Ok(ResolvedCall {
+        resolved,
+        module,
+        oci: Some(OciCall {
+            source: source.clone(),
+            package,
+        }),
+    })
+}
+
+/// Refuses a package whose own module calls would need anything outside it.
+///
+/// A package is vendored as it is, so a call inside it to a registry, git or
+/// another OCI package would be fetched by `tofu init` at deploy time. Resolving
+/// those too is the nested walk, which is not built yet.
+fn check_package_is_closed(
+    source: &OciSource,
+    files: &[(String, String)],
+) -> Result<(), ModuleError> {
+    let config = compose_config();
+    for (path, contents) in files {
+        let Ok(body) = hcl::parse(contents) else {
+            continue;
+        };
+        for block in body.blocks().filter(|block| block.identifier() == "module") {
+            let Some(hcl::Expression::String(called)) = block
+                .body()
+                .attributes()
+                .find(|attribute| attribute.key() == "source")
+                .map(|attribute| attribute.expr())
+            else {
+                continue;
+            };
+            if !matches!(
+                parse_module_source(called, &config),
+                Ok(ModuleSource::Local(_))
+            ) {
+                return Err(ModuleError::ValidationError(format!(
+                    "{} calls \"{called}\" in {path}. A package whose modules call other remote \
+                     modules cannot be vendored yet; only relative paths inside the package work.",
+                    source.raw
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn package_module_manifest(zip: &[u8], dir: &str) -> Option<ModuleManifest> {
+    let path = if dir.is_empty() {
+        "module.yaml".to_string()
+    } else {
+        format!("{dir}/module.yaml")
+    };
+    let manifest = env_utils::read_file_from_zip(zip, &path).ok()??;
+    serde_yaml::from_str(&manifest).ok()
+}
+
+fn stack_providers_of(manifest_path: &Path) -> Vec<String> {
+    let Ok(manifest) = std::fs::read_to_string(manifest_path.join("stack.yaml")) else {
+        return Vec::new();
+    };
+    serde_yaml::from_str::<serde_yaml::Value>(&manifest)
+        .ok()
+        .and_then(|document| document.get("spec")?.get("providers").cloned())
+        .and_then(|providers| serde_yaml::from_value::<Vec<Provider>>(providers).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|provider| provider.name)
+        .collect()
 }
 
 async fn resolve_one(
@@ -202,6 +385,7 @@ async fn fetch_version(
 /// Kept explicit so `stack-compose` stays free of `env_defs` and compiles to wasm.
 pub fn to_resolved_module(module: &ModuleResp) -> ResolvedModule {
     ResolvedModule {
+        vendor_path: None,
         kind: if module.module_type == "stack" {
             ModuleKind::Stack
         } else {
@@ -256,19 +440,12 @@ pub struct ComposedStack {
     pub calls: BTreeMap<String, ResolvedCall>,
 }
 
-impl ComposedStack {
-    /// The catalog entries backing this stack, in a stable order.
-    pub fn modules(&self) -> Vec<&ModuleResp> {
-        self.calls.values().map(|call| &call.module).collect()
-    }
-}
-
 pub async fn compose_stack_directory(
     handler: &GenericCloudHandler,
     manifest_path: &Path,
 ) -> Result<ComposedStack, ModuleError> {
     let parsed = parse_stack_directory(manifest_path)?;
-    let calls = resolve_stack_modules(handler, &parsed).await?;
+    let calls = resolve_stack_modules(handler, &parsed, &stack_providers_of(manifest_path)).await?;
 
     let resolved: BTreeMap<String, ResolvedModule> = calls
         .iter()
@@ -405,7 +582,7 @@ pub async fn publish_stack_hcl(
     let mut tf_provider_mgmt = TfProviderMgmt::new();
     merge_provider_blocks(handler, &stack_providers, &overrides, &mut tf_provider_mgmt).await?;
 
-    vendor_modules(handler, composed.modules(), build_dir).await?;
+    vendor_modules(handler, composed.calls.values().collect(), build_dir).await?;
     copy_stack_assets(Path::new(manifest_path), build_dir, &composed)?;
 
     let (merged_blocks, root_blocks) = split_root_body(&composed.composition.root_body);
@@ -544,13 +721,15 @@ pub async fn publish_stack_hcl(
         oci_artifact_set,
         stack_data: Some(ModuleStackData {
             modules: composed
-                .modules()
-                .iter()
-                .map(|m| StackModule {
-                    module: m.module.clone(),
-                    version: m.version.clone(),
-                    track: m.track.clone(),
-                    s3_key: m.s3_key.clone(),
+                .calls
+                .values()
+                .map(|call| StackModule {
+                    module: call.module.module.clone(),
+                    version: call.module.version.clone(),
+                    track: call.module.track.clone(),
+                    s3_key: call.module.s3_key.clone(),
+                    source: call.oci.as_ref().map(|oci| oci.source.raw.clone()),
+                    digest: call.module.digest.clone(),
                 })
                 .collect(),
         }),
@@ -700,10 +879,23 @@ fn pass_providers(block: hcl::Block, calls: &BTreeMap<String, ResolvedCall>) -> 
 
 async fn vendor_modules(
     handler: &GenericCloudHandler,
-    modules: Vec<&ModuleResp>,
+    calls: Vec<&ResolvedCall>,
     build_dir: &Path,
 ) -> Result<(), ModuleError> {
-    for module in modules {
+    for call in calls {
+        // An OCI package was pulled and checked when it was resolved; it is
+        // unpacked whole under its digest, once however many calls use it.
+        if let Some(oci) = &call.oci {
+            let target = build_dir.join(OciSource::package_dir(&oci.package.digest));
+            if !target.exists() {
+                info!("Vendoring {} ({})", oci.source.raw, oci.package.digest);
+                env_utils::unzip_vec_to(&oci.package.zip, &target).map_err(|e| {
+                    ModuleError::ZipError(format!("Failed to unpack {}: {e}", oci.source.raw))
+                })?;
+            }
+            continue;
+        }
+        let module = &call.module;
         info!("Vendoring {}@{}", module.module, module.version);
         let zip = if http_client::is_http_mode_enabled() {
             http_client::http_download_module_zip(&module.track, &module.module, &module.version)
@@ -1165,6 +1357,7 @@ resource "null_resource" "r" {
         )];
         let parsed = stack_compose::parse_stack(&files, &ComposeConfig::default()).expect("parses");
         let resolved = ResolvedModule {
+            vendor_path: None,
             kind: ModuleKind::Module,
             environment_variables: vec![],
             output_details: Default::default(),
@@ -1189,6 +1382,7 @@ resource "null_resource" "r" {
                 ResolvedCall {
                     resolved,
                     module: ModuleResp::default(),
+                    oci: None,
                 },
             )]),
         }
@@ -1634,6 +1828,7 @@ locals {
         };
         let call = |providers: Vec<ProviderResp>| ResolvedCall {
             resolved: ResolvedModule::default(),
+            oci: None,
             module: ModuleResp {
                 module_type: "module".to_string(),
                 tf_providers: providers,
@@ -1716,5 +1911,192 @@ locals {
         assert!(cfg.is_registry_host("a.example.com"));
         assert!(cfg.is_registry_host("b.example.com"));
         assert_eq!(cfg.registry_hosts.len(), 2);
+    }
+}
+
+/// End to end against a real OCI registry, ignored unless one is named:
+/// ```text
+/// docker run -d --rm -p 5055:5000 registry:2
+/// INFRAWEAVE_TEST_OCI_REGISTRY=localhost:5055 cargo test -p env_common -- --ignored oci_registry
+/// ```
+#[cfg(test)]
+mod oci_registry_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::Arc;
+
+    use oci_client::{
+        client::{ClientConfig, ClientProtocol, Config, ImageLayer},
+        manifest::OciImageManifest,
+        secrets::RegistryAuth,
+        Client, Reference,
+    };
+
+    use crate::interface::{GenericCloudHandler, TestCloudProvider};
+    use crate::logic::oci_module::{MODULE_PACKAGE_ARTIFACT_TYPE, MODULE_PACKAGE_LAYER_TYPE};
+
+    const SITE: &str = r#"
+variable "name" {
+  type = string
+}
+
+output "url" {
+  value = "https://${var.name}.example.com"
+}
+"#;
+
+    const NEEDS_AWS: &str = r#"
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+}
+"#;
+
+    fn registry() -> String {
+        std::env::var("INFRAWEAVE_TEST_OCI_REGISTRY").expect("INFRAWEAVE_TEST_OCI_REGISTRY")
+    }
+
+    fn module_zip(main_tf: &str) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buffer));
+            zip.start_file("main.tf", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(main_tf.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+        buffer
+    }
+
+    /// Pushes a module package the way `oras push --artifact-type ...` does.
+    async fn push_package(repository: &str, tag: &str, main_tf: &str) {
+        let client = Client::new(ClientConfig {
+            protocol: ClientProtocol::Http,
+            ..Default::default()
+        });
+        let layers = vec![ImageLayer::new(
+            module_zip(main_tf),
+            MODULE_PACKAGE_LAYER_TYPE.to_string(),
+            None,
+        )];
+        let config = Config::new(
+            b"{}".to_vec(),
+            "application/vnd.oci.empty.v1+json".to_string(),
+            None,
+        );
+        let mut manifest = OciImageManifest::build(&layers, &config, None);
+        manifest.artifact_type = Some(MODULE_PACKAGE_ARTIFACT_TYPE.to_string());
+        client
+            .push(
+                &Reference::with_tag(registry(), repository.to_string(), tag.to_string()),
+                &layers,
+                config,
+                &RegistryAuth::Anonymous,
+                Some(manifest),
+            )
+            .await
+            .expect("push");
+    }
+
+    fn parse(source: &str) -> ParsedStack {
+        let main_tf =
+            format!("module \"site\" {{\n  source = \"{source}\"\n  name   = \"docs\"\n}}\n");
+        stack_compose::parse_stack(
+            &[SourceFile::new("main.tf", main_tf)],
+            &ComposeConfig::default(),
+        )
+        .expect("parse")
+    }
+
+    /// No providers are named or needed, so the catalog is never asked.
+    fn handler() -> GenericCloudHandler {
+        GenericCloudHandler::with_provider(Arc::new(TestCloudProvider::new()), None)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_a_stack_calls_a_module_package() {
+        push_package("modules/static-site", "1.2.0", SITE).await;
+
+        let parsed = parse(&format!(
+            "oci://{}/modules/static-site?tag=1.2.0",
+            registry()
+        ));
+        let calls = resolve_stack_modules(&handler(), &parsed, &[])
+            .await
+            .expect("resolve");
+        let call = &calls["site"];
+        let oci = call.oci.as_ref().expect("an OCI call");
+
+        assert!(oci.package.digest.starts_with("sha256:"));
+        assert_eq!(call.module.digest.as_ref(), Some(&oci.package.digest));
+        assert_eq!(
+            call.resolved.vendor_dir(),
+            format!("./{}", OciSource::package_dir(&oci.package.digest))
+        );
+        let inputs: Vec<&str> = call
+            .resolved
+            .variables
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(inputs, vec!["name"]);
+        assert_eq!(call.resolved.outputs, vec!["url".to_string()]);
+
+        let resolved = calls
+            .iter()
+            .map(|(name, call)| (name.clone(), call.resolved.clone()))
+            .collect();
+        let composition =
+            compose_with(&parsed, &resolved, StackInterface::default()).expect("compose");
+        assert!(!composition.has_errors(), "{}", composition.error_report());
+        let root = composition.render().unwrap();
+        assert!(
+            root.contains(&format!("\"{}\"", call.resolved.vendor_dir())),
+            "{root}"
+        );
+
+        let pinned = parse(&format!(
+            "oci://{}/modules/static-site?digest={}",
+            registry(),
+            oci.package.digest
+        ));
+        let again = resolve_stack_modules(&handler(), &pinned, &[])
+            .await
+            .expect("resolve pinned");
+        assert_eq!(again["site"].module.digest, call.module.digest);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_a_digest_that_is_not_there_is_refused() {
+        push_package("modules/static-site", "1.2.0", SITE).await;
+        let parsed = parse(&format!(
+            "oci://{}/modules/static-site?digest=sha256:{}",
+            registry(),
+            "0".repeat(64)
+        ));
+        assert!(resolve_stack_modules(&handler(), &parsed, &[])
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_a_package_needing_providers_needs_them_named() {
+        push_package("modules/needs-aws", "1.0.0", NEEDS_AWS).await;
+        let parsed = parse(&format!("oci://{}/modules/needs-aws?tag=1.0.0", registry()));
+
+        let error = match resolve_stack_modules(&handler(), &parsed, &[]).await {
+            Ok(_) => panic!("resolved without providers"),
+            Err(error) => error.to_string(),
+        };
+
+        assert!(error.contains("hashicorp/aws"), "{error}");
+        assert!(error.contains("stack.yaml"), "{error}");
     }
 }

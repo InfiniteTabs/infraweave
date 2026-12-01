@@ -8,6 +8,7 @@ use stack_compose::{
 
 fn bucket() -> ResolvedModule {
     ResolvedModule {
+        vendor_path: None,
         kind: ModuleKind::Module,
         environment_variables: vec![],
         output_details: Default::default(),
@@ -26,6 +27,7 @@ fn bucket() -> ResolvedModule {
 
 fn queue() -> ResolvedModule {
     ResolvedModule {
+        vendor_path: None,
         kind: ModuleKind::Module,
         environment_variables: vec![],
         output_details: Default::default(),
@@ -362,6 +364,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "expire" {
 /// A published stack is called exactly like a module.
 fn networking_stack() -> ResolvedModule {
     ResolvedModule {
+        vendor_path: None,
         kind: ModuleKind::Stack,
         environment_variables: vec!["INFRAWEAVE_DEPLOYMENT_ID".to_string()],
         output_details: Default::default(),

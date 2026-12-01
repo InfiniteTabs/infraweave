@@ -609,6 +609,7 @@ locals {
         let resolved = BTreeMap::from([(
             "bucket".to_string(),
             ResolvedModule {
+                vendor_path: None,
                 kind: crate::compose::ModuleKind::Module,
                 environment_variables: vec![],
                 output_details: Default::default(),

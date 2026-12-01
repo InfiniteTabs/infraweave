@@ -256,6 +256,7 @@ async fn fetch_catalog(
 /// Mirrors the browser's projection of a catalog response: only the interface matters here.
 fn to_resolved(module: &ModuleResp) -> ResolvedModule {
     ResolvedModule {
+        vendor_path: None,
         kind: if module.module_type == "stack" {
             compose::ModuleKind::Stack
         } else {

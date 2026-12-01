@@ -2417,6 +2417,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "docker_credential",
  "env_aws_direct",
  "env_azure",
  "env_azure_direct",

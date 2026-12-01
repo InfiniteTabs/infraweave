@@ -90,6 +90,21 @@ impl OciSource {
             .next()
             .unwrap_or(&self.repository)
     }
+
+    /// Named by digest, since two registries can both publish a `static-site` tagged `1.2.0`.
+    pub fn package_dir(digest: &str) -> String {
+        let hex = digest.split_once(':').map_or(digest, |(_, hex)| hex);
+        format!(".modules/{}", &hex[..hex.len().min(12)])
+    }
+
+    /// The `source` a call to this package is rewritten to once it is vendored.
+    pub fn vendor_path(&self, digest: &str) -> String {
+        let package = Self::package_dir(digest);
+        match &self.subdir {
+            Some(subdir) => format!("./{package}/{subdir}"),
+            None => format!("./{package}"),
+        }
+    }
 }
 
 /// Sources that are not InfraWeave's come back as [`ModuleSource::Foreign`], not as an error.
@@ -313,7 +328,11 @@ mod tests {
         ));
         assert_eq!(source.repository, "net");
         assert_eq!(source.subdir.as_deref(), Some("modules/vpc"));
-        assert_eq!(source.reference, OciReference::Digest(digest));
+        assert_eq!(source.reference, OciReference::Digest(digest.clone()));
+        assert_eq!(
+            source.vendor_path(&digest),
+            "./.modules/aaaaaaaaaaaa/modules/vpc"
+        );
     }
 
     #[test]

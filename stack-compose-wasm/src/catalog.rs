@@ -128,6 +128,7 @@ impl CatalogEntry {
 
     pub fn to_resolved(&self) -> ResolvedModule {
         ResolvedModule {
+            vendor_path: None,
             kind: if self.module_type == "stack" {
                 ModuleKind::Stack
             } else {
