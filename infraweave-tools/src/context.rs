@@ -12,6 +12,9 @@ pub struct ToolContext {
     pub default_region: Option<String>,
     pub default_environment: Option<String>,
     pub default_track: Option<String>,
+    /// The module being edited; without one the authoring tools decline.
+    #[cfg(feature = "authoring")]
+    pub draft: Option<crate::Draft>,
 }
 
 impl ToolContext {
@@ -22,7 +25,28 @@ impl ToolContext {
             default_region: None,
             default_environment: None,
             default_track: None,
+            #[cfg(feature = "authoring")]
+            draft: None,
         }
+    }
+
+    #[cfg(feature = "authoring")]
+    pub fn with_draft(mut self, draft: crate::Draft) -> Self {
+        self.draft = Some(draft);
+        self
+    }
+
+    /// Re-reads a file-backed draft, so each tool call starts from what is on disk now.
+    #[cfg(feature = "authoring")]
+    pub fn draft(&self) -> anyhow::Result<&crate::Draft> {
+        let draft = self.draft.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "there is no module open to edit. These tools edit what the user has open in \
+                 the module builder; ask them to open the builder, or answer without editing."
+            )
+        })?;
+        draft.reload()?;
+        Ok(draft)
     }
 
     pub fn with_project(mut self, project: impl Into<String>) -> Self {
