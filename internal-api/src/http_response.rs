@@ -63,7 +63,9 @@ fn status_code_for_module_error(e: &ModuleError) -> StatusCode {
         | ModuleError::NoRequiredProvidersDefined(_)
         | ModuleError::OutputKeyNotFound(_, _, _, _, _)
         | ModuleError::StackClaimReferenceNotFound(_, _, _, _)
-        | ModuleError::UnresolvedReference(_, _) => StatusCode::BAD_REQUEST,
+        | ModuleError::UnresolvedReference(_, _)
+        | ModuleError::HclStackParseError(_)
+        | ModuleError::HclStackInvalid(_) => StatusCode::BAD_REQUEST,
         ModuleError::ModuleVersionNotFound(_, _) => StatusCode::NOT_FOUND,
         ModuleError::UploadModuleError(_)
         | ModuleError::ZipError(_)

@@ -14,6 +14,7 @@ mod api_stack;
 #[cfg(test)]
 mod api_stack_test;
 mod common;
+pub mod stack_hcl;
 mod tf_input_resolver;
 mod tf_provider_mgmt;
 mod tf_root_module;

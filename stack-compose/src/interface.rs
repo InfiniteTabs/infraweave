@@ -447,6 +447,7 @@ mod tests {
 
     fn bucket() -> ResolvedModule {
         ResolvedModule {
+            vendor_path: None,
             kind: ModuleKind::Module,
             module: "s3bucket".to_string(),
             module_name: "S3Bucket".to_string(),
