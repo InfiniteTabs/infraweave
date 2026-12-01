@@ -486,6 +486,7 @@ pub async fn build_stack(
                 s3_key: m.s3_key.clone(),
                 source: None,
                 digest: m.digest.clone(),
+                path: None,
             })
             .collect(),
     });

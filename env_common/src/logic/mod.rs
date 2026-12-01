@@ -20,6 +20,7 @@ mod tf_input_resolver;
 mod tf_provider_mgmt;
 mod tf_root_module;
 mod utils;
+pub mod vendor_plan;
 
 pub use api_module::{
     build_module, compare_latest_version, deprecate_module, download_to_vec_from_modules,
