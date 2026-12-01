@@ -340,7 +340,7 @@ fn check_token_expiry(token: &str) -> Result<()> {
 }
 
 /// Make an authenticated HTTP GET request using JWT token
-async fn http_get(path: &str) -> Result<Value> {
+pub async fn http_get(path: &str) -> Result<Value> {
     http_get_with_next_token(path, &[])
         .await
         .map(|(body, _)| body)
