@@ -14,10 +14,13 @@ use serde_json::{json, Value};
 use std::any::Any;
 use std::env;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
+
+use env_common::logic::module_cache::CacheFill;
 use std::process::exit;
 use std::vec;
 
-use crate::module::{download_module, get_module};
+use crate::module::{download_module, get_module, report_failed_prepare};
 use crate::terraform::{cleanup_local_provider_mirror, terraform_graph};
 use crate::{
     get_initial_deployment, record_apply_destroy_changes, run_opa_policy_checks,
@@ -293,7 +296,29 @@ async fn terraform_flow<'a>(
 
     download_module(handler, &module, status_handler).await?;
 
-    terraform_init(payload, handler, status_handler).await?;
+    // From this region's mirror, each checked against the digest recorded at publish.
+    let modules_cached =
+        match env_common::logic::module_cache::fill_module_cache(handler, &module, Path::new("./"))
+            .await
+        {
+            Ok(CacheFill::Complete) => true,
+            Ok(CacheFill::NotCached) => false,
+            Ok(CacheFill::Partial(uncovered)) => {
+                // Published before calls were recorded: `tofu init` downloads what the cache lacks.
+                log::warn!(
+                    "Not recorded when published, so left for tofu init to download: {}",
+                    uncovered.join(", ")
+                );
+                false
+            }
+            Err(e) => {
+                let error_text = e.to_string();
+                report_failed_prepare(handler, status_handler, error_text.clone()).await?;
+                return Err(anyhow!(error_text));
+            }
+        };
+
+    terraform_init(payload, handler, status_handler, modules_cached).await?;
 
     terraform_validate(payload, handler, status_handler).await?;
 
