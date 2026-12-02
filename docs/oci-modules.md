@@ -111,7 +111,11 @@ deployed with unconfigured providers.
   deleted. A module from git, an archive or a registry is kept as the tree that
   was fetched. Either way a `MIRROR#<digest>` record says what it is, where it
   came from, what the address resolved to (a tag, a commit, a version), its
-  size and when it was mirrored.
+  size and when it was mirrored:
+
+  ```sh
+  infraweave mirror show sha256:4e1a…
+  ```
 
   A region that already holds a package is not sent it again, and keeps the
   record of when it first got it. Publishing, and the API, refuse a recorded
