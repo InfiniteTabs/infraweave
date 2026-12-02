@@ -7,6 +7,7 @@ pub mod gitops;
 #[cfg(test)]
 mod gitops_test;
 pub mod mcp;
+pub mod mirror;
 pub mod module;
 pub mod policy;
 pub mod project;

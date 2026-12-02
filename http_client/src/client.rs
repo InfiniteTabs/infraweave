@@ -1,5 +1,7 @@
 use anyhow::{anyhow, Context, Result};
-use env_defs::{ApiInfraPayloadWithVariables, DeploymentResp, ModuleResp, ProviderResp};
+use env_defs::{
+    ApiInfraPayloadWithVariables, DeploymentResp, MirrorRecord, ModuleResp, ProviderResp,
+};
 use log::info;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -544,6 +546,17 @@ pub async fn http_get_module_version(
     );
     let response = http_get(&path).await?;
     serde_json::from_value(response).context("Failed to parse module version")
+}
+
+/// What the mirror records of the module with `digest`, if it holds it.
+pub async fn http_get_mirror_record(digest: &str) -> Result<Option<MirrorRecord>> {
+    match http_get(&format!("/api/v1/mirror/{digest}")).await {
+        Ok(response) => serde_json::from_value(response)
+            .map(Some)
+            .context("Failed to parse mirror record"),
+        Err(e) if is_not_found_error(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Get all versions for a module via HTTP API
