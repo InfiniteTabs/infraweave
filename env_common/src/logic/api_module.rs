@@ -2,8 +2,9 @@ use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
 use env_defs::{
-    get_module_identifier, CloudProvider, DeploymentManifest, DeploymentMetadata, DeploymentSpec,
-    ModuleManifest, ModuleResp, OciArtifactSet, ProviderResp, TfLockProvider, TfOutput, TfVariable,
+    get_module_identifier, CachedModule, CloudProvider, DeploymentManifest, DeploymentMetadata,
+    DeploymentSpec, ModuleManifest, ModuleResp, OciArtifactSet, ProviderResp, StackModule,
+    TfLockProvider, TfOutput, TfVariable,
 };
 use env_utils::{
     convert_module_example_variables_to_camel_case, copy_dir_recursive,
@@ -19,14 +20,19 @@ use hcl::expr::Variable;
 use hcl::{Block, Body};
 use log::{debug, info, warn};
 use stack_compose::{parse_module_source, ModuleSource};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::{cmp::Ordering, path::Path};
 
 use crate::logic::api_provider::upload_provider_cache;
+use crate::logic::module_cache::{check_cache_entries, seed_module_cache};
+use crate::logic::oci_mirror::{
+    mirror_locked_packages, mirror_payload, store_mirror_copies, MirrorCopy,
+};
 use crate::logic::stack_hcl::compose_config;
 use crate::logic::tf_input_resolver::TfInputResolver;
 use crate::logic::tf_provider_mgmt::TfProviderMgmt;
 use crate::logic::tf_root_module::{module_block, providers, variables};
+use crate::logic::vendor_plan::{self, plan_directory};
 use crate::{
     errors::ModuleError,
     interface::GenericCloudHandler,
@@ -86,6 +92,8 @@ pub async fn publish_module(
         manifest_path,
         module_dir.to_str().unwrap()
     );
+
+    let calls = resolve_module_calls(handler, &module_dir, &module_yaml.metadata.name).await?;
 
     // get providers metadata
     let tf_providers: Vec<ProviderResp> = get_providers_for_module(handler, &module_yaml).await?;
@@ -205,6 +213,15 @@ pub async fn publish_module(
         .await
         .expect("Unable to write root providers.tf");
 
+    // So the `tofu init` that locks providers also locks what the called modules need.
+    seed_module_cache(
+        handler,
+        temp_dir,
+        &module_yaml.metadata.name,
+        &calls.cache,
+        &calls.packages,
+    )
+    .await?;
     let tf_lock_file_content = run_terraform_provider_lock(&temp_dir).await.unwrap(); // runs docker
 
     tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), tf_lock_file_content)
@@ -225,6 +242,7 @@ pub async fn publish_module(
         track,
         &zip_file,
         oci_artifact_set,
+        calls,
         Some(
             module_inputs
                 .iter()
@@ -234,6 +252,47 @@ pub async fn publish_module(
         ),
     )
     .await
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModuleCalls {
+    pub resolved: Vec<StackModule>,
+    /// What the runner puts where `tofu init` looks.
+    pub cache: Vec<CachedModule>,
+    /// Modules fetched from git, archives and registries, for the mirror.
+    pub mirror: Vec<MirrorCopy>,
+    /// By digest, to fill the build's module cache before providers are locked.
+    pub packages: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+/// Calls stay as written for the runner to take from the mirror; only the `infraweave::` shorthand
+/// is bundled. `module_dir` is the build copy, never the author's directory.
+pub async fn resolve_module_calls(
+    handler: &GenericCloudHandler,
+    module_dir: &Path,
+    name: &str,
+) -> Result<ModuleCalls, ModuleError> {
+    let plan = plan_directory(handler, module_dir, name).await?;
+    if plan.calls.is_empty() && plan.cache.is_empty() {
+        return Ok(ModuleCalls::default());
+    }
+    vendor_plan::apply(&plan, module_dir)?;
+    for entry in &plan.calls {
+        info!("Resolved {} to {}", entry.path, entry.digest);
+    }
+    for warning in &plan.warnings {
+        warn!("{warning}");
+        println!("Warning: {warning}");
+    }
+    check_cache_entries(&plan.cache)?;
+
+    let resolved: Vec<StackModule> = plan.calls.iter().map(|entry| entry.recorded()).collect();
+    Ok(ModuleCalls {
+        resolved,
+        cache: plan.cache.clone(),
+        mirror: plan.mirror_copies(),
+        packages: plan.cached_zips(),
+    })
 }
 
 fn validate_providers(tf_providers: &Vec<ProviderResp>) {
@@ -262,7 +321,10 @@ fn validate_providers(tf_providers: &Vec<ProviderResp>) {
 
 /// A call to a published InfraWeave module is refused, since nothing resolves it when deployed;
 /// a remote call is a warning, since every deployment downloads it again.
-pub fn check_module_calls(files: &[(String, String)]) -> Result<Vec<String>, ModuleError> {
+pub fn check_module_calls(
+    files: &[(String, String)],
+    kept: &BTreeSet<&str>,
+) -> Result<Vec<String>, ModuleError> {
     let config = compose_config();
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -287,13 +349,15 @@ pub fn check_module_calls(files: &[(String, String)]) -> Result<Vec<String>, Mod
             else {
                 continue;
             };
+            if kept.contains(source.as_str()) {
+                continue;
+            }
             match parse_module_source(source, &config) {
                 Ok(ModuleSource::Local(_)) => {}
                 Ok(ModuleSource::InfraWeave(_)) => errors.push(format!(
-                    "module \"{name}\" in {path} calls the published module \"{source}\". A module \
-                     cannot call published modules, because nothing resolves them when it is \
-                     deployed. Publish it as a stack (stack.yaml) instead, which vendors the \
-                     modules it calls."
+                    "module \"{name}\" in {path} calls the published module \"{source}\", which \
+                     nothing resolves when it is deployed. `infraweave module publish` bundles \
+                     the modules a module calls; publish it with that."
                 )),
                 Ok(ModuleSource::Foreign(_) | ModuleSource::Oci(_)) => warnings.push(format!(
                     "module \"{name}\" in {path} calls \"{source}\", which every deployment \
@@ -318,6 +382,7 @@ pub async fn publish_module_from_zip(
     track: &str,
     zip_file: &[u8],
     oci_artifact_set: Option<OciArtifactSet>,
+    calls: ModuleCalls,
     module_variables: Option<Vec<TfVariable>>,
 ) -> Result<(), ModuleError> {
     // Encode the zip file content to Base64
@@ -338,7 +403,13 @@ pub async fn publish_module_from_zip(
 
     let tf_files =
         read_tf_files_from_zip(zip_file).map_err(|e| ModuleError::ZipError(e.to_string()))?;
-    for warning in check_module_calls(&tf_files)? {
+    // Calls kept as written were resolved and recorded for the runner.
+    let kept: BTreeSet<&str> = calls
+        .cache
+        .iter()
+        .map(|entry| entry.source.as_str())
+        .collect();
+    for warning in check_module_calls(&tf_files, &kept)? {
         println!("Warning: {warning}");
     }
 
@@ -520,6 +591,8 @@ pub async fn publish_module_from_zip(
         ), // replaced by the content-addressed key when stored, see `content_addressed`
         digest: None,
         oci_artifact_set,
+        bundled_modules: calls.resolved,
+        module_cache: calls.cache,
         stack_data: None,
         version_diff,
         cpu: module_yaml.spec.cpu.unwrap_or_else(get_default_cpu),
@@ -536,15 +609,26 @@ pub async fn publish_module_from_zip(
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize module: {}", e)))?;
         let job_id = uuid::Uuid::new_v4().to_string();
 
-        http_client::http_publish_module(&zip_base64, &module_json, track, &version, &job_id)
-            .await
-            .map_err(|e| ModuleError::PublishError(format!("Failed to upload module: {}", e)))?;
+        http_client::http_publish_module(
+            &zip_base64,
+            &module_json,
+            track,
+            &version,
+            &job_id,
+            &mirror_payload(&calls.mirror),
+        )
+        .await
+        .map_err(|e| ModuleError::PublishError(format!("Failed to upload module: {}", e)))?;
 
         info!("Module uploaded successfully via HTTP API");
         return Ok(());
     }
 
     let all_regions = handler.get_all_regions().await?;
+
+    // Before the module, so no region stores a module naming a package it lacks.
+    mirror_locked_packages(handler, &module, &all_regions).await?;
+    store_mirror_copies(handler, &calls.mirror, &all_regions).await?;
 
     // Handle module publishing and provider uploads based on whether OCI is available
     match &handler.get_oci_client() {
@@ -770,6 +854,7 @@ pub async fn server_publish_module(
     handler: &GenericCloudHandler,
     module: &ModuleResp,
     zip_base64: &str,
+    mirror: &[MirrorCopy],
     all_regions: &[String],
 ) -> Result<(), ModuleError> {
     if all_regions.is_empty() {
@@ -796,6 +881,10 @@ pub async fn server_publish_module(
             module.module
         )));
     }
+
+    check_cache_entries(&module.module_cache)?;
+    mirror_locked_packages(handler, module, all_regions).await?;
+    store_mirror_copies(handler, mirror, all_regions).await?;
 
     for region in all_regions.iter() {
         let region_handler = handler.copy_with_region(region).await;

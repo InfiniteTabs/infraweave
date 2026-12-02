@@ -776,6 +776,7 @@ pub async fn http_publish_module(
     track: &str,
     version: &str,
     job_id: &str,
+    mirror: &Value,
 ) -> Result<Value> {
     let path = "/api/v1/module/publish";
     let body = serde_json::json!({
@@ -783,7 +784,8 @@ pub async fn http_publish_module(
         "module": module_json,
         "track": track,
         "version": version,
-        "job_id": job_id
+        "job_id": job_id,
+        "mirror": mirror
     });
     http_post(path, &body).await
 }

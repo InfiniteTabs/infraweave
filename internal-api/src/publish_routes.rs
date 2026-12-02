@@ -92,6 +92,21 @@ pub(crate) struct PublishModuleBody {
     track: Option<String>,
     version: Option<String>,
     job_id: Option<String>,
+    /// Copies of the packages a module calls, for the mirror.
+    #[serde(default)]
+    mirror: Value,
+}
+
+/// What [`handlers::publish_module`] reads.
+fn module_payload(body: PublishModuleBody, track: String, version: String) -> Value {
+    json!({
+        "zip_base64": body.zip_base64,
+        "module": body.module,
+        "track": track,
+        "version": version,
+        "job_id": body.job_id.unwrap_or_default(),
+        "mirror": body.mirror,
+    })
 }
 
 fn required_string_field<'a>(
@@ -176,17 +191,8 @@ pub(crate) async fn publish_module(
         return e.into_response();
     }
 
-    let job_id = body.job_id.unwrap_or_default();
-
     handle_result(
-        handlers::publish_module(&json!({
-            "zip_base64": body.zip_base64,
-            "module": body.module,
-            "track": module_track,
-            "version": module_version,
-            "job_id": job_id
-        }))
-        .await,
+        handlers::publish_module(&module_payload(body, module_track, module_version)).await,
     )
     .await
     .into_response()
@@ -305,4 +311,24 @@ pub(crate) async fn publish_policy(
     )
     .await
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mirror_sent_with_a_module_reaches_the_handler() {
+        let mirror = json!([{ "record": { "digest": "sha256:abc" }, "objects": {} }]);
+        let body: PublishModuleBody = serde_json::from_value(json!({
+            "zip_base64": "UEsFBg==",
+            "module": {},
+            "mirror": mirror,
+        }))
+        .unwrap();
+
+        let payload = module_payload(body, "dev".to_string(), "1.0.0".to_string());
+
+        assert_eq!(payload["mirror"], mirror);
+    }
 }

@@ -215,7 +215,28 @@ mod test_module_digest {
 }
 
 mod test_module_calls {
+    use std::collections::BTreeSet;
+
+    use crate::errors::ModuleError;
     use crate::logic::api_module::check_module_calls;
+
+    /// Nothing kept for the runner, as for a module zip whose calls were not resolved.
+    fn check(files: &[(String, String)]) -> Result<Vec<String>, ModuleError> {
+        check_module_calls(files, &BTreeSet::new())
+    }
+
+    #[test]
+    fn a_call_kept_for_the_runner_is_not_reported() {
+        let source = "oci://registry.acme.example/modules/site?tag=1";
+        let files = files(&[(
+            "Web-0.1.0/main.tf",
+            &format!("module \"site\" {{\n  source = \"{source}\"\n}}\n"),
+        )]);
+        assert_eq!(check(&files).unwrap().len(), 1);
+        assert!(check_module_calls(&files, &BTreeSet::from([source]))
+            .unwrap()
+            .is_empty());
+    }
 
     fn files(entries: &[(&str, &str)]) -> Vec<(String, String)> {
         entries
@@ -226,7 +247,7 @@ mod test_module_calls {
 
     #[test]
     fn relative_calls_travel_with_the_module() {
-        let warnings = check_module_calls(&files(&[
+        let warnings = check(&files(&[
             (
                 "main.tf",
                 r#"module "s3bucket" { source = "./S3Bucket-0.0.56" }"#,
@@ -243,7 +264,7 @@ mod test_module_calls {
 
     #[test]
     fn a_published_module_call_is_refused_with_the_way_out() {
-        let error = check_module_calls(&files(&[(
+        let error = check(&files(&[(
             "S3Bucket-0.0.56/main.tf",
             r#"
 module "inner" {
@@ -259,12 +280,12 @@ module "inner" {
             error.contains("module \"inner\" in S3Bucket-0.0.56/main.tf"),
             "{error}"
         );
-        assert!(error.contains("stack.yaml"), "{error}");
+        assert!(error.contains("infraweave module publish"), "{error}");
     }
 
     #[test]
     fn the_shorthand_for_a_published_module_is_refused_too() {
-        let result = check_module_calls(&files(&[(
+        let result = check(&files(&[(
             "S3Bucket-0.0.56/main.tf",
             r#"module "inner" { source = "infraweave::dev/s3bucket/0.1.0-dev" }"#,
         )]));
@@ -275,7 +296,7 @@ module "inner" {
     #[test]
     fn a_remote_call_is_reported_rather_than_refused() {
         // The runner can reach these, so refusing them would break modules that deploy fine.
-        let warnings = check_module_calls(&files(&[(
+        let warnings = check(&files(&[(
             "Network-1.0.0/main.tf",
             r#"
 module "vpc" {

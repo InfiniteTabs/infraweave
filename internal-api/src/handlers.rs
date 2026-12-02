@@ -525,8 +525,16 @@ pub async fn publish_module(payload: &Value) -> Result<Value> {
         module.module.clone(),
         Some(module.track.clone()),
         async {
-            env_common::logic::server_publish_module(&handler, &module, zip_base64, &all_regions)
-                .await?;
+            let mirror =
+                env_common::logic::oci_mirror::mirror_copies_from_payload(payload.get("mirror"))?;
+            env_common::logic::server_publish_module(
+                &handler,
+                &module,
+                zip_base64,
+                &mirror,
+                &all_regions,
+            )
+            .await?;
 
             Ok(json!({
                 "status": "success",
