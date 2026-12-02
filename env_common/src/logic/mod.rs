@@ -9,6 +9,7 @@ mod api_module_test;
 mod api_notification;
 mod api_oci_registry;
 mod api_policy;
+pub mod api_promote;
 mod api_provider;
 mod api_stack;
 mod common;
@@ -31,6 +32,7 @@ pub use api_module::{
     server_publish_module, upload_module, verify_stored_zip,
 };
 
+pub use api_promote::promote;
 pub use utils::ModuleType;
 
 pub use api_stack::{deprecate_stack, get_stack_preview, publish_stack, server_publish_stack};

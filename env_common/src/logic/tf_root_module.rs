@@ -10,19 +10,23 @@ use crate::logic::tf_input_resolver::TfInputResolver;
 
 pub fn module_block(
     deployment: &DeploymentManifest,
+    module_dir: Option<&str>,
     variables: &Vec<Attribute>,
     providers: &Vec<(ObjectKey, Expression)>,
     dependencies: &Vec<String>,
 ) -> Block {
+    let module_dir = module_dir.map(str::to_string).unwrap_or_else(|| {
+        format!(
+            "{}-{}",
+            deployment.kind,
+            deployment.spec.module_version.clone().unwrap()
+        )
+    });
     Block::builder("module")
         .add_label(BlockLabel::String(deployment.metadata.name.clone()))
         .add_attribute(Attribute::new(
             "source",
-            Expression::String(format!(
-                "./{}-{}",
-                deployment.kind.clone(),
-                deployment.spec.module_version.clone().unwrap()
-            )),
+            Expression::String(format!("./{module_dir}")),
         ))
         .add_attributes(variables.clone())
         .add_attributes(match providers.is_empty() {

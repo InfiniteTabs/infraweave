@@ -554,7 +554,7 @@ async fn walk(
                         .clone()
                         .unwrap_or_else(|| env_utils::sha256_digest(&zip));
                     let dir = OciSource::package_dir(&digest);
-                    let module_dir = format!("{}-{}", module.module_name, module.version);
+                    let module_dir = module.module_dir();
                     // OpenTofu reads a registry address, so it can stay as
                     // written; the shorthand it cannot read is bundled.
                     let kept = mode == Mode::Cache

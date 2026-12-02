@@ -414,7 +414,8 @@ async fn fetch_version(
 /// Kept explicit so `stack-compose` stays free of `env_defs` and compiles to wasm.
 pub fn to_resolved_module(module: &ModuleResp) -> ResolvedModule {
     ResolvedModule {
-        vendor_path: None,
+        // A promoted version's zip holds it under the name it was published as.
+        vendor_path: module.zip_dir.as_ref().map(|dir| format!("./{dir}")),
         kind: if module.module_type == "stack" {
             ModuleKind::Stack
         } else {
@@ -781,6 +782,7 @@ pub async fn publish_stack_hcl(
         ), // replaced by the content-addressed key when stored, see `content_addressed`
         digest: None,
         oci_artifact_set,
+        zip_dir: None,
         module_cache,
         bundled_modules: Vec::new(),
         stack_data: Some(ModuleStackData {
@@ -992,7 +994,7 @@ fn vendor_nested_stack(
     stack: &ModuleResp,
     build_dir: &Path,
 ) -> Result<(), ModuleError> {
-    let target = build_dir.join(format!("{}-{}", stack.module_name, stack.version));
+    let target = build_dir.join(stack.module_dir());
     env_utils::unzip_vec_to(zip, &target).map_err(|e| {
         ModuleError::ZipError(format!(
             "Failed to unpack stack {}@{}: {e}",
@@ -1540,6 +1542,22 @@ output "vpc_id" {
   value = module.inner.vpc_id
 }
 "#;
+
+    #[test]
+    fn a_promoted_stack_is_unpacked_where_its_call_points() {
+        let build = tempfile::tempdir().expect("temp dir");
+        let stack = ModuleResp {
+            version: "3.0.0".to_string(),
+            zip_dir: Some("Networking-3.0.0-dev".to_string()),
+            ..stack_resp("Networking", "3.0.0-dev")
+        };
+
+        vendor_nested_stack(&stack_zip(UNALIASED_PROVIDERS_TF), &stack, build.path())
+            .expect("vendors");
+
+        let called = to_resolved_module(&stack).vendor_dir();
+        assert!(build.path().join(called).join("main.tf").exists());
+    }
 
     #[test]
     fn a_nested_stack_becomes_a_child_module() {

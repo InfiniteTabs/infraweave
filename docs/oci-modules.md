@@ -162,6 +162,19 @@ published is frozen in it, by digest, and deployed exactly so. A version that
 is already published cannot be published again (`0.0.0` versions, kept for
 testing in pipelines, are the exception).
 
+To move a tested version to another track, promote it rather than publishing
+again:
+
+```sh
+infraweave module version promote s3bucket 0.4.7-dev stable   # becomes 0.4.7
+infraweave stack version promote webhost 0.4.7-dev stable
+```
+
+Nothing is built or resolved again: the promoted version has the same zip, the
+same providers and the same modules its calls resolved to, so stable deploys
+exactly what was tested on dev. The version it becomes must not be published
+yet, and must be newer than the newest on its track.
+
 What a call resolves to when you publish is up to how specific it is. A range,
 a tag or a branch resolves to whatever is newest at that moment, so the next
 version you publish from the same code may freeze something else. Publishing

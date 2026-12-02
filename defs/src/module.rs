@@ -157,6 +157,10 @@ pub struct ModuleResp {
     /// digest and puts it where `tofu init` looks, so nothing is downloaded at deploy time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_cache: Vec<CachedModule>,
+    /// The zip's module directory when it is not `<module_name>-<version>`: a promoted version
+    /// keeps the zip of the version it was promoted from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zip_dir: Option<String>,
     pub version_diff: Option<ModuleVersionDiff>,
     pub cpu: String,
     pub memory: String,
@@ -164,6 +168,14 @@ pub struct ModuleResp {
     pub deprecated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deprecated_message: Option<String>,
+}
+
+impl ModuleResp {
+    pub fn module_dir(&self) -> String {
+        self.zip_dir
+            .clone()
+            .unwrap_or_else(|| format!("{}-{}", self.module_name, self.version))
+    }
 }
 
 pub fn deserialize_module_manifest<'de, D>(deserializer: D) -> Result<ModuleManifest, D::Error>

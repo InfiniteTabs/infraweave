@@ -186,6 +186,7 @@ pub async fn publish_module(
     let module_call_builder = Body::builder()
         .add_block(module_block(
             &deployment,
+            None,
             &variables(
                 &module_inputs
                     .iter()
@@ -592,6 +593,7 @@ pub async fn publish_module_from_zip(
         digest: None,
         oci_artifact_set,
         bundled_modules: calls.resolved,
+        zip_dir: None,
         module_cache: calls.cache,
         stack_data: None,
         version_diff,
