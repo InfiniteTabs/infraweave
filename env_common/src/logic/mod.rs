@@ -14,6 +14,7 @@ mod api_stack;
 #[cfg(test)]
 mod api_stack_test;
 mod common;
+pub mod oci_mirror;
 pub mod oci_module;
 pub mod stack_hcl;
 mod tf_input_resolver;

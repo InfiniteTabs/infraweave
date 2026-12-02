@@ -1,13 +1,13 @@
 use async_trait::async_trait;
 use env_defs::{
     CloudHandlerError, CloudProvider, Dependent, DeploymentResp, EventData,
-    GenericFunctionResponse, InfraChangeRecord, JobStatus, ModuleResp, PolicyResp, ProjectData,
-    ProviderResp,
+    GenericFunctionResponse, InfraChangeRecord, JobStatus, MirrorRecord, ModuleResp, PolicyResp,
+    ProjectData, ProviderResp,
 };
 use env_utils::{
     _get_change_records, _get_dependents, _get_deployment, _get_deployment_and_dependents,
-    _get_deployments, _get_events, _get_module_optional, _get_modules, _get_policies, _get_policy,
-    _get_provider_optional, _get_providers, get_projects,
+    _get_deployments, _get_events, _get_mirror_record, _get_module_optional, _get_modules,
+    _get_policies, _get_policy, _get_provider_optional, _get_providers, get_projects,
 };
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, thread::sleep, time::Duration};
@@ -279,6 +279,9 @@ impl CloudProvider for AwsCloudProvider {
         version: &str,
     ) -> Result<Option<ModuleResp>, anyhow::Error> {
         _get_module_optional(self, crate::get_stack_version_query(stack, track, version)).await
+    }
+    async fn get_mirror_record(&self, digest: &str) -> Result<Option<MirrorRecord>, anyhow::Error> {
+        _get_mirror_record(self, crate::get_mirror_record_query(digest)).await
     }
     // Deployment
     async fn get_all_deployments(

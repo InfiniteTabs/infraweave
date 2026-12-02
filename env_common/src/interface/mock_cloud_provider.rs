@@ -8,7 +8,7 @@ use std::pin::Pin;
 use async_trait::async_trait;
 use env_defs::{
     CloudProvider, Dependent, DeploymentResp, EventData, GenericFunctionResponse,
-    InfraChangeRecord, JobStatus, ModuleResp, PolicyResp, ProjectData, ProviderResp,
+    InfraChangeRecord, JobStatus, MirrorRecord, ModuleResp, PolicyResp, ProjectData, ProviderResp,
 };
 use mockall::mock;
 use serde_json::Value;
@@ -105,6 +105,10 @@ mock! {
             track: &str,
             version: &str,
         ) -> Result<Option<ModuleResp>, anyhow::Error>;
+        async fn get_mirror_record(
+            &self,
+            digest: &str,
+        ) -> Result<Option<MirrorRecord>, anyhow::Error>;
         async fn get_all_deployments(
             &self,
             environment: &str,

@@ -35,6 +35,7 @@ pub use api::{
     get_latest_module_version_query,
     get_latest_provider_version_query,
     get_latest_stack_version_query,
+    get_mirror_record_query,
     get_module_version_query,
     get_newest_policy_version_query,
     get_plan_deployment_query,

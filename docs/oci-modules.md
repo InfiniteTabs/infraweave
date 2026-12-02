@@ -60,6 +60,12 @@ deployed with unconfigured providers.
   twice is vendored once, and packages that call each other are refused.
 - The stack record lists every module in the tree with where it sits
   (`site`, `site.cdn`) and its digest.
+- Each package is also kept exactly as the registry served it, in every
+  region's storage: its manifest, its blobs, and the signatures and
+  attestations that refer to it, each under `mirror/sha256/<hex>` by its own
+  digest, with a `MIRROR#<digest>` record listing them. The copy can be
+  checked again, or pushed to a registry again, after the original is changed
+  or deleted. A package a region already holds is not pulled again.
 - Your stack directory is only read, and the registry is only pulled from.
   The rewritten sources are in the published copy, not in your files.
 
