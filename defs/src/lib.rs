@@ -9,6 +9,7 @@ mod gitprovider;
 mod infra;
 mod infra_change_record;
 mod log;
+mod mirror;
 mod module;
 #[cfg(test)]
 mod module_test;
@@ -47,6 +48,9 @@ pub use infra::{
 };
 pub use infra_change_record::{get_change_record_identifier, InfraChangeRecord};
 pub use log::LogData;
+pub use mirror::{
+    get_mirror_record_identifier, MirrorRecord, MirroredArtifact, MIRROR_RECORD_SORT_KEY,
+};
 pub use module::{
     deserialize_module_manifest, get_module_identifier, Metadata, ModuleDiffAddition,
     ModuleDiffChange, ModuleDiffRemoval, ModuleExample, ModuleManifest, ModuleResp, ModuleSpec,

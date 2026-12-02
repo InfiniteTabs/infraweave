@@ -1,8 +1,8 @@
 // Helper functions
 
 use env_defs::{
-    CloudProvider, Dependent, DeploymentResp, EventData, InfraChangeRecord, ModuleResp, PolicyResp,
-    ProjectData, ProviderResp,
+    CloudProvider, Dependent, DeploymentResp, EventData, InfraChangeRecord, MirrorRecord,
+    ModuleResp, PolicyResp, ProjectData, ProviderResp,
 };
 use log::info;
 use serde_json::Value;
@@ -74,6 +74,21 @@ pub async fn _get_module_optional(
         }
         Err(e) => Err(e),
     }
+}
+
+pub async fn _get_mirror_record(
+    provider: &dyn CloudProvider,
+    query: Value,
+) -> Result<Option<MirrorRecord>, anyhow::Error> {
+    let items = provider.read_db_generic("modules", &query).await?;
+    items
+        .into_iter()
+        .next()
+        .map(|item| {
+            serde_json::from_value(item.clone())
+                .map_err(|e| anyhow::anyhow!("Failed to map mirror record: {e}\nResponse: {item}"))
+        })
+        .transpose()
 }
 
 pub async fn _get_provider_optional(

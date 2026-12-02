@@ -12,6 +12,7 @@ mod api_policy;
 mod api_provider;
 mod api_stack;
 mod common;
+pub mod oci_mirror;
 pub mod oci_module;
 pub mod stack_hcl;
 mod tf_input_resolver;

@@ -1,7 +1,8 @@
 use aws_sdk_sts::types::Credentials;
 use env_defs::{
     get_change_record_identifier, get_deployment_identifier, get_event_identifier,
-    get_module_identifier, get_policy_identifier, CloudHandlerError, GenericFunctionResponse,
+    get_mirror_record_identifier, get_module_identifier, get_policy_identifier, CloudHandlerError,
+    GenericFunctionResponse, MIRROR_RECORD_SORT_KEY,
 };
 use env_utils::{get_epoch, zero_pad_semver};
 use serde_json::{json, Value};
@@ -842,6 +843,17 @@ pub fn get_module_version_query(module: &str, track: &str, version: &str) -> Val
     json!({
         "KeyConditionExpression": "PK = :module AND SK = :sk",
         "ExpressionAttributeValues": {":module": id, ":sk": version_id},
+        "Limit": 1,
+    })
+}
+
+pub fn get_mirror_record_query(digest: &str) -> Value {
+    json!({
+        "KeyConditionExpression": "PK = :pk AND SK = :sk",
+        "ExpressionAttributeValues": {
+            ":pk": get_mirror_record_identifier(digest),
+            ":sk": MIRROR_RECORD_SORT_KEY,
+        },
         "Limit": 1,
     })
 }

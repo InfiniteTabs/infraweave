@@ -5,7 +5,8 @@ use azure_core::credentials::TokenCredential;
 use azure_identity::DeveloperToolsCredential;
 use env_defs::{
     get_change_record_identifier, get_deployment_identifier, get_event_identifier,
-    get_module_identifier, get_policy_identifier, GenericFunctionResponse,
+    get_mirror_record_identifier, get_module_identifier, get_policy_identifier,
+    GenericFunctionResponse, MIRROR_RECORD_SORT_KEY,
 };
 use env_utils::{get_epoch, sanitize_payload_for_logging, zero_pad_semver};
 use log::{error, info};
@@ -302,6 +303,16 @@ pub fn get_module_version_query(module: &str, track: &str, version: &str) -> Val
         "parameters": [
             { "name": "@id", "value": id },
             { "name": "@version_id", "value": version_id }
+        ]
+    })
+}
+
+pub fn get_mirror_record_query(digest: &str) -> Value {
+    json!({
+        "query": "SELECT TOP 1 * FROM c WHERE c.PK = @pk AND c.SK = @sk",
+        "parameters": [
+            { "name": "@pk", "value": get_mirror_record_identifier(digest) },
+            { "name": "@sk", "value": MIRROR_RECORD_SORT_KEY }
         ]
     })
 }

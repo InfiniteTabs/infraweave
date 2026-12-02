@@ -2245,4 +2245,125 @@ terraform {
             .to_string();
         assert!(error.contains("INFRAWEAVE_OCI_REGISTRIES"), "{error}");
     }
+
+    /// Beside the keys, `offline.json`: a signing config naming no transparency log or timestamp
+    /// authority, so signing stays offline.
+    fn cosign_key_pair(dir: &std::path::Path) {
+        let status = std::process::Command::new("cosign")
+            .args(["generate-key-pair"])
+            .env("COSIGN_PASSWORD", "")
+            .current_dir(dir)
+            .status()
+            .expect("cosign is installed");
+        assert!(status.success());
+        std::fs::write(
+            dir.join("offline.json"),
+            serde_json::json!({
+                "mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json",
+                "caUrls": [],
+                "oidcUrls": [],
+                "rekorTlogUrls": [],
+                "tsaUrls": [],
+                "rekorTlogConfig": { "selector": "ANY" },
+                "tsaConfig": { "selector": "ANY" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn sign_and_attest(repository: &str, digest: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        cosign_key_pair(dir.path());
+        std::fs::write(
+            dir.path().join("provenance.json"),
+            r#"{"buildType":"https://github.com/acme/release","builder":{"id":"https://github.com/acme/release/.github/workflows/release.yml"}}"#,
+        )
+        .unwrap();
+        let image = format!("{}/{repository}@{digest}", registry());
+        for args in [
+            vec!["sign", "--key", "cosign.key"],
+            vec![
+                "attest",
+                "--key",
+                "cosign.key",
+                "--type",
+                "slsaprovenance",
+                "--predicate",
+                "provenance.json",
+            ],
+        ] {
+            let status = std::process::Command::new("cosign")
+                .args(args)
+                .args([
+                    "--signing-config",
+                    "offline.json",
+                    "--allow-http-registry",
+                    "-y",
+                    &image,
+                ])
+                .env("COSIGN_PASSWORD", "")
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry and cosign 3; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_the_mirror_copy_is_what_the_registry_served() {
+        use crate::logic::oci_mirror::pull_mirror_copy;
+
+        push_package("modules/mirrored-site", "1.0", SITE).await;
+        let source = match parse_module_source(
+            &format!("oci://{}/modules/mirrored-site?tag=1.0", registry()),
+            &compose_config(),
+        )
+        .unwrap()
+        {
+            ModuleSource::Oci(source) => source,
+            other => panic!("{other:?}"),
+        };
+        let package = pull_module_package(&source).await.unwrap();
+
+        let unsigned = pull_mirror_copy(&source, &package.digest).await.unwrap();
+        assert!(
+            unsigned.record.referrers.is_empty(),
+            "{:?}",
+            unsigned.record
+        );
+        // The manifest, the empty config and the module zip.
+        assert_eq!(unsigned.objects.len(), 3);
+        assert_eq!(
+            unsigned.objects[&unsigned.record.layer_digest], package.zip,
+            "the zip is stored as pulled"
+        );
+
+        sign_and_attest("modules/mirrored-site", &package.digest);
+        let copy = pull_mirror_copy(&source, &package.digest).await.unwrap();
+
+        assert_eq!(copy.record.digest, package.digest);
+        assert_eq!(copy.record.source, source.raw);
+        assert_eq!(copy.record.size, package.zip.len() as u64);
+        for (digest, bytes) in &copy.objects {
+            env_utils::verify_digest(bytes, digest).unwrap();
+        }
+        // The signature and the attestation, each a Sigstore bundle.
+        assert_eq!(copy.record.referrers.len(), 2, "{:?}", copy.record);
+        for referrer in &copy.record.referrers {
+            assert!(
+                referrer
+                    .kind
+                    .starts_with("application/vnd.dev.sigstore.bundle"),
+                "{referrer:?}"
+            );
+        }
+        for referrer in &copy.record.referrers {
+            assert!(copy.objects.contains_key(&referrer.digest));
+            for blob in &referrer.blobs {
+                assert!(copy.objects.contains_key(blob), "{blob}");
+            }
+        }
+    }
 }

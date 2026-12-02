@@ -130,7 +130,7 @@ pub fn module_package_layer(manifest: &OciImageManifest) -> Result<&OciDescripto
 /// Credentials for `registry`, found where OpenTofu looks for them: Podman's
 /// and Docker's config files, including their credential helpers. Anonymous
 /// when there are none, which public repositories accept.
-fn registry_auth(registry: &str) -> RegistryAuth {
+pub(crate) fn registry_auth(registry: &str) -> RegistryAuth {
     let found = docker_credential::get_podman_credential(registry)
         .or_else(|_| docker_credential::get_credential(registry));
     match found {
@@ -149,7 +149,7 @@ fn registry_auth(registry: &str) -> RegistryAuth {
 }
 
 /// HTTPS, except for a local test registry on this machine.
-fn protocol_for(registry: &str) -> ClientProtocol {
+pub(crate) fn protocol_for(registry: &str) -> ClientProtocol {
     let host = registry.split(':').next().unwrap_or(registry);
     if host == "localhost" || host == "127.0.0.1" {
         ClientProtocol::HttpsExcept(vec![registry.to_string()])

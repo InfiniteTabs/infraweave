@@ -2,8 +2,8 @@ use std::{future::Future, pin::Pin};
 
 use crate::{
     deployment::JobStatus, Dependent, DeploymentResp, EventData, GenericFunctionResponse,
-    InfraChangeRecord, LogData, ModuleResp, NotificationData, PolicyResp, ProjectData,
-    ProviderResp,
+    InfraChangeRecord, LogData, MirrorRecord, ModuleResp, NotificationData, PolicyResp,
+    ProjectData, ProviderResp,
 };
 
 use async_trait::async_trait;
@@ -122,6 +122,8 @@ pub trait CloudProvider: Send + Sync {
         track: &str,
         version: &str,
     ) -> Result<Option<ModuleResp>, anyhow::Error>;
+    /// The mirror's record of the OCI package with this manifest digest, if this region holds it.
+    async fn get_mirror_record(&self, digest: &str) -> Result<Option<MirrorRecord>, anyhow::Error>;
     // Deployment
     async fn get_all_deployments(
         &self,
