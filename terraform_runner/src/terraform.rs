@@ -21,15 +21,6 @@ use anyhow::{anyhow, Context, Result};
 use crate::{post_webhook, run_generic_command, CommandResult};
 
 #[allow(clippy::too_many_arguments)]
-#[tracing::instrument(skip_all, fields(
-    command = %command,
-    args = tracing::field::Empty,
-    tf_vars = tracing::field::Empty,
-    ok = tracing::field::Empty,
-    stdout_bytes = tracing::field::Empty,
-    stderr_bytes = tracing::field::Empty,
-    error = tracing::field::Empty,
-))]
 pub async fn run_terraform_command(
     command: &str,
     auto_approve_flag: bool,
@@ -44,8 +35,54 @@ pub async fn run_terraform_command(
     extra_environment_variables: Option<&std::collections::HashMap<String, String>>,
     additional_args: &[String],
 ) -> Result<CommandResult, anyhow::Error> {
+    run_terraform_command_with(
+        command,
+        &[],
+        auto_approve_flag,
+        no_input_flag,
+        json_flag,
+        plan_out,
+        plan_in,
+        init,
+        deployment_id,
+        environment,
+        max_output_lines,
+        extra_environment_variables,
+        additional_args,
+    )
+    .await
+}
+
+/// [`run_terraform_command`] plus the runner's own `extra_args`, such as `-get=false`, which are
+/// not checked against the flags a deployment may pass in `additional_args`.
+#[allow(clippy::too_many_arguments)]
+#[tracing::instrument(skip_all, fields(
+    command = %command,
+    args = tracing::field::Empty,
+    tf_vars = tracing::field::Empty,
+    ok = tracing::field::Empty,
+    stdout_bytes = tracing::field::Empty,
+    stderr_bytes = tracing::field::Empty,
+    error = tracing::field::Empty,
+))]
+pub async fn run_terraform_command_with(
+    command: &str,
+    extra_args: &[&str],
+    auto_approve_flag: bool,
+    no_input_flag: bool,
+    json_flag: bool,
+    plan_out: bool,
+    plan_in: bool,
+    init: bool,
+    deployment_id: &str,
+    environment: &str,
+    max_output_lines: usize,
+    extra_environment_variables: Option<&std::collections::HashMap<String, String>>,
+    additional_args: &[String],
+) -> Result<CommandResult, anyhow::Error> {
     let mut exec = tokio::process::Command::new("tofu");
     exec.arg(command)
+        .args(extra_args)
         .arg("-no-color")
         .current_dir(Path::new("./"))
         .stdout(std::process::Stdio::piped())
@@ -175,6 +212,7 @@ pub async fn terraform_init(
     payload: &ApiInfraPayload,
     handler: &GenericCloudHandler,
     status_handler: &mut DeploymentStatusHandler<'_>,
+    modules_cached: bool,
 ) -> Result<(), anyhow::Error> {
     let deployment_id = &payload.deployment_id;
     let environment = &payload.environment;
@@ -182,10 +220,13 @@ pub async fn terraform_init(
     let cmd = "init";
     // A provider download that breaks off ("unexpected EOF") fails the whole
     // init; tofu doesn't retry it, and init is safe to run again.
+    // Nothing may be fetched once the cache is filled: a call that no longer matches it fails.
+    let extra_args: &[&str] = if modules_cached { &["-get=false"] } else { &[] };
     let mut attempt = 1;
     let result = loop {
-        let result = run_terraform_command(
+        let result = run_terraform_command_with(
             cmd,
+            extra_args,
             false,
             false,
             false,
