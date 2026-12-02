@@ -91,6 +91,42 @@ fn is_terraform_dir(entry: &walkdir::DirEntry) -> bool {
     entry.file_type().is_dir() && entry.file_name() == ".terraform"
 }
 
+/// Sorted entries, fixed timestamps and permissions, no `.git`: the same files give the same bytes,
+/// so the zip's digest identifies the tree.
+pub fn zip_directory_deterministic(directory: &Path) -> io::Result<Vec<u8>> {
+    let mut files: Vec<(String, PathBuf)> = WalkDir::new(directory)
+        .into_iter()
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| {
+            let name = entry
+                .path()
+                .strip_prefix(directory)
+                .unwrap_or(entry.path())
+                .to_string_lossy()
+                .replace('\\', "/");
+            (name, entry.path().to_path_buf())
+        })
+        .collect();
+    files.sort();
+
+    let mut buffer = Vec::new();
+    {
+        let mut zip = ZipWriter::new(Cursor::new(&mut buffer));
+        let options = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .last_modified_time(zip::DateTime::default())
+            .unix_permissions(0o644);
+        for (name, path) in files {
+            zip.start_file(name, options)?;
+            zip.write_all(&fs::read(path)?)?;
+        }
+        zip.finish()?;
+    }
+    Ok(buffer)
+}
+
 pub fn get_zip_file_from_str(file_content: &str, file_name: &str) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     {
@@ -491,6 +527,32 @@ pub fn clean_root(src: &Path) -> Result<(), anyhow::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tree_zips_to_the_same_bytes_every_time() {
+        let make = |order: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            for name in order {
+                let file = dir.path().join(name);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, format!("# {name}\n")).unwrap();
+            }
+            fs::create_dir_all(dir.path().join(".git")).unwrap();
+            fs::write(dir.path().join(".git/HEAD"), "ref: x").unwrap();
+            (dir, zip_directory_deterministic)
+        };
+        let (a, zip) = make(&["main.tf", "modules/x/main.tf"]);
+        std::thread::sleep(Duration::from_millis(1100));
+        let (b, _) = make(&["modules/x/main.tf", "main.tf"]);
+        let first = zip(a.path()).unwrap();
+        assert_eq!(first, zip(b.path()).unwrap());
+        let names: Vec<String> = ZipArchive::new(Cursor::new(&first))
+            .unwrap()
+            .file_names()
+            .map(|name| name.unwrap().into_owned())
+            .collect();
+        assert_eq!(names, vec!["main.tf", "modules/x/main.tf"]);
+    }
 
     fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
         let mut buffer = Vec::new();

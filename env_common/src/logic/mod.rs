@@ -14,7 +14,10 @@ mod api_stack;
 mod common;
 pub mod oci_mirror;
 pub mod oci_module;
+pub mod remote_module;
 pub mod stack_hcl;
+#[cfg(test)]
+mod test_http;
 mod tf_input_resolver;
 mod tf_provider_mgmt;
 mod tf_root_module;
