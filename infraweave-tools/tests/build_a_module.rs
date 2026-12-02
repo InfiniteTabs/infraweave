@@ -113,7 +113,7 @@ async fn solution_catalog() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
     let addr = listener.local_addr().expect("has an address");
 
-    let bucket = env_defs::ModuleResp {
+    let mut bucket = env_defs::ModuleResp {
         track: "dev".to_string(),
         version: "1.0.0-dev".to_string(),
         module: "s3bucket".to_string(),
@@ -161,6 +161,9 @@ async fn solution_catalog() -> String {
         }],
         ..Default::default()
     };
+    bucket.manifest.spec.providers = vec![env_defs::Provider {
+        name: "aws-6".to_string(),
+    }];
 
     let record = env_defs::ModuleResp {
         module: "route53record".to_string(),
@@ -708,7 +711,7 @@ async fn there_is_nothing_to_collapse_in_a_module_with_one_name() {
 }
 
 #[tokio::test]
-async fn a_composition_gets_a_stack_manifest_that_publishing_would_accept() {
+async fn a_composition_gets_a_module_manifest_that_publishing_would_accept() {
     let endpoint = solution_catalog().await;
     let draft = Draft::new(
         vec![DraftFile::new("main.tf", "")],
@@ -739,22 +742,25 @@ async fn a_composition_gets_a_stack_manifest_that_publishing_would_accept() {
             "examples": [{
                 "name": "blog",
                 "description": "A blog.",
-                // Written the way a deployment claim sets it, so the example
-                // deploys as it is.
-                "variables": { "bucketName": "blog-bucket" }
+                // Named as the module's own variables are.
+                "variables": { "bucket_name": "blog-bucket" }
             }]
         }),
     )
     .await;
-    assert!(written.contains("stack.yaml"), "{written}");
+    assert!(written.contains("module.yaml"), "{written}");
 
-    let manifest = draft.file("stack.yaml").expect("stack.yaml was written");
-    assert!(manifest.contains("kind: Stack"), "{manifest}");
-    assert!(manifest.contains("stackName: StaticSite"), "{manifest}");
+    assert!(
+        draft.file("stack.yaml").is_none(),
+        "calling published modules makes it no less a module"
+    );
+    let manifest = draft.file("module.yaml").expect("module.yaml was written");
+    assert!(manifest.contains("kind: Module"), "{manifest}");
+    assert!(manifest.contains("moduleName: StaticSite"), "{manifest}");
     assert!(manifest.contains("name: staticsite"), "{manifest}");
     assert!(
-        !manifest.contains("providers"),
-        "a stack takes its providers from its modules: {manifest}"
+        manifest.contains("- name: aws-6"),
+        "it configures the providers of the modules it calls: {manifest}"
     );
 
     let validated = call(&ctx, "validate_module_draft", json!({})).await;
@@ -765,15 +771,17 @@ async fn a_composition_gets_a_stack_manifest_that_publishing_would_accept() {
 }
 
 #[tokio::test]
-async fn a_manifest_of_the_wrong_kind_is_replaced_keeping_what_was_written() {
+async fn a_converted_stack_keeps_its_stack_manifest() {
     let endpoint = solution_catalog().await;
+    // What converting a claims stack leaves: its stack.yaml beside the OpenTofu.
     let draft = Draft::new(
         vec![
             DraftFile::new("main.tf", ""),
             DraftFile::new(
-                "module.yaml",
-                "apiVersion: infraweave.io/v1\nkind: Module\nmetadata:\n  name: site\nspec:\n  \
-                 moduleName: Site\n  description: Written by hand.\n  reference: https://example.com\n",
+                "stack.yaml",
+                "apiVersion: infraweave.io/v1\nkind: Stack\nmetadata:\n  name: site\nspec:\n  \
+                 stackName: Site\n  interface: modules\n  description: Written as claims.\n  \
+                 reference: https://example.com\n",
             ),
         ],
         ComposeConfig::with_registry_hosts(["registry.test"]),
@@ -782,25 +790,23 @@ async fn a_manifest_of_the_wrong_kind_is_replaced_keeping_what_was_written() {
         .with_draft(draft.clone())
         .with_track("dev");
 
-    let added = call(&ctx, "add_module_for", json!({ "module": "s3bucket" })).await;
-    assert!(
-        added.contains("manifest-wrong-kind"),
-        "a composition described as a module is a real problem: {added}"
-    );
-
-    call(&ctx, "write_module_manifest", json!({})).await;
+    call(&ctx, "add_module_for", json!({ "module": "s3bucket" })).await;
+    let written = call(&ctx, "write_module_manifest", json!({})).await;
+    assert!(written.contains("stack.yaml"), "{written}");
 
     assert!(
         draft.file("module.yaml").is_none(),
-        "the wrong manifest is gone"
+        "it is not turned into a module"
     );
     let manifest = draft.file("stack.yaml").expect("stack.yaml");
+    assert!(manifest.contains("stackName: Site"), "{manifest}");
     assert!(
-        manifest.contains("stackName: Site"),
-        "the name carried over: {manifest}"
+        manifest.contains("interface: modules"),
+        "and keeps the interface its claims had: {manifest}"
     );
+    assert!(manifest.contains("Written as claims."), "{manifest}");
     assert!(
-        manifest.contains("Written by hand."),
-        "and so did the description: {manifest}"
+        !manifest.contains("providers"),
+        "a stack takes its providers from its modules: {manifest}"
     );
 }

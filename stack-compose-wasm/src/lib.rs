@@ -804,22 +804,31 @@ pub fn validate_manifest(
     ))
 }
 
-/// A starting manifest for a working set that has none: `stack.yaml` when it
-/// calls published modules, `module.yaml` otherwise, named from `nameHint`.
+/// A starting manifest named from `nameHint`: `module.yaml` listing `providers` for OpenTofu, or
+/// `stack.yaml` for claims. `mode` is read from the files when not given.
 #[wasm_bindgen(js_name = scaffoldManifest, unchecked_return_type = "SourceFile")]
 pub fn scaffold_manifest(
     #[wasm_bindgen(unchecked_param_type = "SourceFile[]")] files: JsValue,
-    #[wasm_bindgen(unchecked_param_type = "StackConfig")] config: JsValue,
     name_hint: &str,
+    #[wasm_bindgen(unchecked_param_type = "AuthoringMode | undefined")] mode: JsValue,
+    #[wasm_bindgen(unchecked_param_type = "string[] | undefined")] providers: JsValue,
 ) -> Result<JsValue, JsValue> {
+    let providers: Vec<String> = if providers.is_undefined() || providers.is_null() {
+        Vec::new()
+    } else {
+        from_js(providers, "providers")?
+    };
     let files: Vec<JsSourceFile> = from_js(files, "files")?;
-    let config: ComposeConfig = from_js::<JsConfig>(config, "config")?.into();
-    let parsed = parse_root(
-        &files,
-        &config,
-        stack_compose::authoring_mode(&owned(&files)),
-    );
-    let scaffold = stack_compose::scaffold_manifest(parsed.as_ref(), name_hint);
+    let mode: stack_compose::AuthoringMode = if mode.is_undefined() || mode.is_null() {
+        stack_compose::authoring_mode(&owned(&files))
+    } else {
+        from_js(mode, "mode")?
+    };
+    let kind = match mode {
+        stack_compose::AuthoringMode::Claims => stack_compose::ManifestKind::Stack,
+        stack_compose::AuthoringMode::OpenTofu => stack_compose::ManifestKind::Module,
+    };
+    let scaffold = stack_compose::scaffold_manifest(kind, name_hint, &providers);
     to_js(&JsSourceFile {
         name: scaffold.name,
         contents: scaffold.contents,

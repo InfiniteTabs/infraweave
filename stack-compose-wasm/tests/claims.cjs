@@ -197,6 +197,11 @@ assert.ok(
 const asClaims = validateManifest(startedAsClaims, config, "claims");
 assert.deepEqual(asClaims.filter((d) => d.severity === "error"), [], "started as claims, it belongs");
 assert.ok(!asClaims.some((d) => d.code === "manifest-wrong-kind"), "nothing to judge the kind by yet");
-assert.equal(scaffoldManifest([], config, "site").name, "stack.yaml", "a new stack gets a stack manifest");
+assert.equal(
+  scaffoldManifest([], "site", "claims").name,
+  "stack.yaml",
+  "a stack started as claims gets a stack manifest",
+);
+assert.equal(scaffoldManifest([], "site").name, "module.yaml", "new OpenTofu is a module");
 
 console.log("claims bindings: ok");
