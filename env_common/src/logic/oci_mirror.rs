@@ -21,7 +21,7 @@ use oci_client::{
     Client, Reference,
 };
 use serde_json::json;
-use stack_compose::{parse_module_source, ModuleSource, OciSource};
+use stack_compose::{parse_module_source, ModuleSource, OciReference, OciSource};
 
 use crate::logic::api_module::mirror_key;
 use crate::logic::oci_module::{module_package_layer, protocol_for, registry_auth};
@@ -38,13 +38,14 @@ pub struct LockedPackage {
     pub digest: String,
 }
 
-/// The OCI packages a stack record's lock names, nested ones included.
+/// The OCI packages a stack record's lock names, nested ones included, and those a module bundled.
 pub fn locked_packages(module: &ModuleResp) -> Vec<LockedPackage> {
     let config = compose_config();
     module
         .stack_data
         .iter()
         .flat_map(|data| &data.modules)
+        .chain(&module.bundled_modules)
         .filter_map(|entry| {
             let Ok(ModuleSource::Oci(source)) =
                 parse_module_source(entry.source.as_deref()?, &config)
@@ -115,6 +116,11 @@ pub async fn pull_mirror_copy(source: &OciSource, digest: &str) -> Result<Mirror
     Ok(MirrorCopy {
         record: MirrorRecord {
             digest: digest.to_string(),
+            kind: "oci".to_string(),
+            resolved: match &source.reference {
+                OciReference::Tag(tag) => Some(tag.clone()),
+                OciReference::Digest(_) => None,
+            },
             source: source.raw.clone(),
             registry: source.registry.clone(),
             repository: source.repository.clone(),
@@ -274,11 +280,107 @@ async fn store(
         .map_err(|e| failed(&e))
 }
 
-/// Makes sure every region holds every OCI package `module`'s lock names,
-/// pulling each from its registry by digest at most once. Done before the
-/// stack itself is stored, so a stored stack never names a package its region
-/// lacks.
-pub async fn mirror_stack_packages(
+pub fn mirror_payload(copies: &[MirrorCopy]) -> serde_json::Value {
+    serde_json::Value::Array(
+        copies
+            .iter()
+            .map(|copy| {
+                json!({
+                    "record": copy.record,
+                    "objects": copy
+                        .objects
+                        .iter()
+                        .map(|(digest, bytes)| (digest.clone(), json!(base64.encode(bytes))))
+                        .collect::<serde_json::Map<String, serde_json::Value>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Refuses a copy whose objects do not match their digests or that lacks what its record names.
+pub fn mirror_copies_from_payload(
+    payload: Option<&serde_json::Value>,
+) -> Result<Vec<MirrorCopy>, ModuleError> {
+    let invalid = |reason: String| ModuleError::ValidationError(format!("mirror: {reason}"));
+    let mut copies = Vec::new();
+    for entry in payload.and_then(|p| p.as_array()).into_iter().flatten() {
+        let record: MirrorRecord = serde_json::from_value(entry["record"].clone())
+            .map_err(|e| invalid(format!("a record could not be read: {e}")))?;
+        let mut objects = BTreeMap::new();
+        for (digest, encoded) in entry["objects"].as_object().into_iter().flatten() {
+            let bytes = encoded
+                .as_str()
+                .and_then(|encoded| base64.decode(encoded).ok())
+                .ok_or_else(|| invalid(format!("{digest} is not base64")))?;
+            objects.insert(digest.clone(), bytes);
+        }
+        copies.push(MirrorCopy { record, objects });
+    }
+    check_copies(&copies)?;
+    Ok(copies)
+}
+
+fn check_copies(copies: &[MirrorCopy]) -> Result<(), ModuleError> {
+    for copy in copies {
+        for (digest, bytes) in &copy.objects {
+            env_utils::verify_digest(bytes, digest).map_err(|e| {
+                ModuleError::ValidationError(format!("mirror: {digest} is not itself: {e}"))
+            })?;
+        }
+        for needed in [&copy.record.digest, &copy.record.layer_digest] {
+            if !copy.objects.contains_key(needed) {
+                return Err(ModuleError::ValidationError(format!(
+                    "mirror: {} names {needed}, which it does not hold",
+                    copy.record.source
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn store_mirror_copies(
+    handler: &GenericCloudHandler,
+    copies: &[MirrorCopy],
+    all_regions: &[String],
+) -> Result<(), ModuleError> {
+    check_copies(copies)?;
+    for region in all_regions {
+        let region_handler = handler.copy_with_region(region).await;
+        for copy in copies {
+            let mirrored = region_handler
+                .get_mirror_record(&copy.record.digest)
+                .await
+                .map_err(|e| {
+                    ModuleError::ValidationError(format!(
+                        "Could not look up {} in the mirror in region {region}: {e}",
+                        copy.record.digest
+                    ))
+                })?;
+            if mirrored.is_some() {
+                continue;
+            }
+            let copy = MirrorCopy {
+                record: MirrorRecord {
+                    mirrored_at: env_utils::get_timestamp(),
+                    ..copy.record.clone()
+                },
+                objects: copy.objects.clone(),
+            };
+            store(&region_handler, region, &copy).await?;
+            info!(
+                "Mirrored {} ({}) in region {region}",
+                copy.record.source, copy.record.digest
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Runs before the module itself is stored, so a stored one never names a package its region
+/// lacks. Each package is pulled at most once.
+pub async fn mirror_locked_packages(
     handler: &GenericCloudHandler,
     module: &ModuleResp,
     all_regions: &[String],
@@ -420,6 +522,8 @@ mod tests {
         MirrorCopy {
             record: MirrorRecord {
                 digest: digest.clone(),
+                kind: "oci".to_string(),
+                resolved: Some("1.0".to_string()),
                 source: "oci://registry.acme.example/modules/site?tag=1.0".to_string(),
                 registry: "registry.acme.example".to_string(),
                 repository: "modules/site".to_string(),
