@@ -10,6 +10,11 @@ all, and when it is deployed the runner hands OpenTofu those copies instead of
 letting it download anything. Credentials for any of those sources are needed
 only when publishing.
 
+This is how new compositions are written: a module, with a `module.yaml`,
+calling what it needs. Stacks stay for those written as YAML claims and for the
+OpenTofu stacks converting them gives; see
+[Stacks written as claims](agent-authoring.md#stacks-written-as-claims).
+
 ```hcl
 module "site" {
   source = "oci://registry.acme.example/modules/static-site?tag=1.2.0"
@@ -77,9 +82,9 @@ pulls anonymously otherwise.
 ## Providers
 
 A module's `module.yaml` names the providers that configure it, and the modules
-it calls use the same ones. A stack calling an OCI package directly names
-them in `stack.yaml`, since a plain OpenTofu module does not say which published
-InfraWeave provider configures it:
+it calls use the same ones. A stack converted to OpenTofu that calls an OCI
+package directly names them in `stack.yaml`, since a plain OpenTofu module does
+not say which published InfraWeave provider configures it:
 
 ```yaml
 spec:
