@@ -38,5 +38,9 @@
     {
         "from": "floci/floci-az:0.17.0",
         "to": "floci-az:0.17.0"
+    },
+    {
+        "from": "registry:2",
+        "to": "registry:2"
     }
 ]
