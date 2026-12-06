@@ -194,12 +194,51 @@ version = "5.8.1"
 
 | Source | Specific |
 |---|---|
-| OCI | `?digest=sha256:…` |
+| OCI | `?digest=sha256:…`, or the tag of a version InfraWeave pushed |
 | git | `?ref=<commit>` |
 | registry or catalog | an exact `version` |
 | archive | a URL that only ever serves one archive |
 
 Tools such as Renovate keep specific versions up to date.
+
+## Publishing to an OCI registry
+
+So that a module calling catalog modules also works outside InfraWeave,
+publishing can push every module to an OCI registry of your choice as an
+OpenTofu module package. Name the repository it goes under:
+
+```sh
+INFRAWEAVE_MODULE_OCI_REPOSITORY=ghcr.io/acme/modules
+```
+
+Publishing `s3bucket` 1.2.0 then also pushes
+`ghcr.io/acme/modules/s3bucket:1.2.0`: the module as written, without the root
+InfraWeave deploys it with (a `+build` suffix becomes `_build` in the tag). The push runs where you
+publish, with what `docker login` or `podman login` stored; the InfraWeave API
+never needs the registry's credentials. A tag that already holds this module is
+left as it is, and one holding anything else is refused, since a version is
+never replaced.
+
+The module's record keeps the address, and "Add module" in the builder and the
+coding agent's tools call the module by it:
+
+```hcl
+module "bucket" {
+  source = "oci://ghcr.io/acme/modules/s3bucket?tag=1.2.0"
+  name   = var.name
+}
+```
+
+That installs with plain `tofu init` (OpenTofu 1.10 or later) and the
+registry's own login, without InfraWeave. An OCI source takes no `version`, so
+a call names one version. Publishing never moves a tag it pushed, so such a tag
+counts as specific: publishing checks that it still points at what was
+published, and refuses the call if it was moved by hand. The API describes
+these packages from the catalog, so the builder needs no
+`INFRAWEAVE_OCI_REGISTRIES` entry for them.
+
+Without `INFRAWEAVE_MODULE_OCI_REPOSITORY` nothing is pushed, and catalog
+modules are called by their catalog address as before.
 
 ## In the module builder
 

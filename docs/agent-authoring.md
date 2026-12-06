@@ -158,6 +158,10 @@ Then publish it:
 infraweave module publish dev . --version 0.1.0-dev
 ```
 
+To have modules work outside InfraWeave too, publishing can push each one to an
+OCI registry, and the agent then calls published modules by that address; see
+[Publishing to an OCI registry](oci-modules.md#publishing-to-an-oci-registry).
+
 `stack.yaml` (`kind: Stack`) is for stacks: those written as claims, below, and
 the OpenTofu stacks converting them gives. A directory that has one keeps it —
 `write_module_manifest` fills it in rather than making it a module — and is
