@@ -84,6 +84,12 @@ pub trait CloudProvider: Send + Sync {
         key: &str,
         bucket: &str,
     ) -> Result<String, anyhow::Error>;
+    /// A URL to PUT one object at `key` for a while, so its bytes never pass through the API.
+    async fn generate_presigned_upload_url(
+        &self,
+        key: &str,
+        bucket: &str,
+    ) -> Result<String, anyhow::Error>;
     async fn upload_file_base64(
         &self,
         key: &str,

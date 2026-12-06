@@ -267,6 +267,52 @@ pub async fn run_function(
                 payload: json!({ "url": url }),
             })
         }
+        "generate_presigned_upload_url" => {
+            use aws_sdk_s3::presigning::PresigningConfig;
+            use std::time::Duration;
+
+            let data = payload
+                .get("data")
+                .ok_or_else(|| CloudHandlerError::OtherError("Missing data field".to_string()))?;
+            let key = data
+                .get("key")
+                .and_then(|k| k.as_str())
+                .ok_or_else(|| CloudHandlerError::OtherError("Missing key field".to_string()))?;
+            let bucket = data
+                .get("bucket_name")
+                .and_then(|b| b.as_str())
+                .ok_or_else(|| {
+                    CloudHandlerError::OtherError("Missing bucket_name field".to_string())
+                })?;
+            let expires_in = data
+                .get("expires_in")
+                .and_then(|e| e.as_u64())
+                .unwrap_or(900);
+
+            let actual_bucket =
+                get_bucket_name_for_region(bucket, region).unwrap_or_else(|_| bucket.to_string());
+            let client = get_s3_client_direct(region).await;
+            let presigning_config = PresigningConfig::expires_in(Duration::from_secs(expires_in))
+                .map_err(|e| {
+                CloudHandlerError::OtherError(format!("Failed to build presigning config: {}", e))
+            })?;
+            let presigned_request = client
+                .put_object()
+                .bucket(&actual_bucket)
+                .key(key)
+                .presigned(presigning_config)
+                .await
+                .map_err(|e| {
+                    CloudHandlerError::OtherError(format!(
+                        "Failed to generate presigned upload URL: {}",
+                        e
+                    ))
+                })?;
+
+            Ok(GenericFunctionResponse {
+                payload: json!({ "url": presigned_request.uri().to_string() }),
+            })
+        }
         "upload_file_base64" => {
             let data = payload
                 .get("data")

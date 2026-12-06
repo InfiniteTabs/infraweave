@@ -38,6 +38,17 @@ pub fn generate_presigned_url_event(key: &str, bucket: &str) -> Value {
     })
 }
 
+pub fn generate_presigned_upload_url_event(key: &str, bucket: &str) -> Value {
+    json!({
+        "event": "generate_presigned_upload_url",
+        "data": {
+            "key": key,
+            "bucket_name": bucket,
+            "expires_in": 900,
+        }
+    })
+}
+
 // Database operations
 
 pub fn transact_write_event(items: &Value) -> Value {
