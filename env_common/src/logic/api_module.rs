@@ -760,16 +760,26 @@ pub async fn publish_module(
 
     let zip_base64 = base64.encode(&module_zip);
 
-    // HTTP API mode: send built module to server for upload/storage only
+    // HTTP API mode: the zip and mirror objects go straight to storage, so the request to the API
+    // names them by digest and stays small.
     if http_client::is_http_mode_enabled() {
-        info!("HTTP mode: Sending built module to API for upload and storage");
+        info!("HTTP mode: Uploading the built module, then publishing it through the API");
 
         let module_json = serde_json::to_value(&module)
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize module: {}", e)))?;
         let job_id = uuid::Uuid::new_v4().to_string();
 
+        let zip_digest = env_utils::sha256_digest(&module_zip);
+        let mut objects =
+            std::collections::BTreeMap::from([(zip_digest.clone(), module_zip.clone())]);
+        for copy in &mirror {
+            objects.extend(copy.objects.clone());
+        }
+        http_client::http_upload_for_publish("module", &module.module, track, &objects)
+            .await
+            .map_err(|e| ModuleError::PublishError(format!("Failed to upload module: {}", e)))?;
         http_client::http_publish_module(
-            &zip_base64,
+            &zip_digest,
             &module_json,
             track,
             &module.version,
