@@ -30,6 +30,7 @@ use crate::logic::api_stack::{
     validate_stack_name,
 };
 use crate::logic::module_cache::{cache_under, seed_module_cache};
+use crate::logic::module_package;
 use crate::logic::oci_module::{
     pull_module_package, registry_allowed, OciModulePackage, OCI_REGISTRIES_ENV,
 };
@@ -160,7 +161,8 @@ async fn resolve_oci_call(
 ) -> Result<ResolvedCall, ModuleError> {
     let (mut module, package) = describe_oci_package(source).await?;
     let plan = plan_package(handler, &call.name, source, &package.digest, &package.zip).await?;
-    if let OciReference::Tag(tag) = &source.reference {
+    let pinned = module_package::published_tag(handler, source, &package.digest).await?;
+    if let (OciReference::Tag(tag), false) = (&source.reference, pinned) {
         report_unpinned(&vendor_plan::unpinned_warning(
             &call.name,
             &source.raw,
@@ -284,8 +286,12 @@ pub async fn describe_oci_package(
     Ok((module, package))
 }
 
-/// The server reaches a host a user named, so only registries the installation allows are pulled.
-pub async fn describe_oci_source(raw: &str) -> Result<ModuleResp, ModuleError> {
+/// A package InfraWeave published is described from the catalog. Otherwise the server reaches a
+/// host a user named, so only registries the installation allows are pulled.
+pub async fn describe_oci_source(
+    handler: &GenericCloudHandler,
+    raw: &str,
+) -> Result<ModuleResp, ModuleError> {
     let source = match parse_module_source(raw, &compose_config()) {
         Ok(ModuleSource::Oci(source)) => source,
         Ok(_) => {
@@ -295,6 +301,13 @@ pub async fn describe_oci_source(raw: &str) -> Result<ModuleResp, ModuleError> {
         }
         Err(e) => return Err(ModuleError::ValidationError(e.to_string())),
     };
+    if let Some(record) = module_package::published_version(handler, &source).await {
+        let digest = record
+            .package
+            .as_ref()
+            .map(|package| package.digest.clone());
+        return Ok(ModuleResp { digest, ..record });
+    }
     if !registry_allowed(&source.registry) {
         return Err(ModuleError::ValidationError(format!(
             "{} is not an OCI registry this installation pulls from. An administrator can allow \
@@ -388,7 +401,7 @@ pub(crate) async fn resolve_one(
         ))
 }
 
-async fn fetch_version(
+pub(crate) async fn fetch_version(
     handler: &GenericCloudHandler,
     module: &str,
     track: &str,
@@ -2139,9 +2152,13 @@ terraform {
         .expect("parse")
     }
 
-    /// No providers are named or needed, so the catalog is never asked.
+    /// A catalog without the packages these tests push.
     fn handler() -> GenericCloudHandler {
-        GenericCloudHandler::with_provider(Arc::new(TestCloudProvider::new()), None)
+        let mut provider = TestCloudProvider::new();
+        provider
+            .expect_get_module_version()
+            .returning(|_, _, _| Ok(None));
+        GenericCloudHandler::with_provider(Arc::new(provider), None)
     }
 
     #[tokio::test]
@@ -2332,20 +2349,23 @@ terraform {
         push_package("modules/static-site", "1.2.0", SITE).await;
         std::env::set_var(crate::logic::oci_module::OCI_REGISTRIES_ENV, registry());
 
-        let module = describe_oci_source(&format!(
-            "oci://{}/modules/static-site?tag=1.2.0",
-            registry()
-        ))
+        let module = describe_oci_source(
+            &handler(),
+            &format!("oci://{}/modules/static-site?tag=1.2.0", registry()),
+        )
         .await
         .expect("describe");
         assert_eq!(module.module, "static-site");
         assert!(module.digest.is_some());
         assert_eq!(module.tf_variables[0].name, "name");
 
-        let error = describe_oci_source("oci://registry.not-listed.example/modules/x?tag=1")
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = describe_oci_source(
+            &handler(),
+            "oci://registry.not-listed.example/modules/x?tag=1",
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("INFRAWEAVE_OCI_REGISTRIES"), "{error}");
     }
 

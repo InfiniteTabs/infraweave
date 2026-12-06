@@ -13,6 +13,7 @@ use env_defs::{CachedModule, CachedPackage, MirrorRecord, StackModule};
 
 use crate::logic::api_module::mirror_key;
 use crate::logic::module_cache::cache_under;
+use crate::logic::module_package;
 use crate::logic::oci_mirror::MirrorCopy;
 use crate::logic::oci_module::{pull_module_package, OciModulePackage};
 use crate::logic::remote_module::{fetch_remote, RemoteKind, RemoteModule};
@@ -343,7 +344,9 @@ async fn walk(
                         &package.digest,
                         &module_dir,
                     )?;
-                    if let OciReference::Tag(tag) = &nested.reference {
+                    let pinned =
+                        module_package::published_tag(handler, nested, &package.digest).await?;
+                    if let (OciReference::Tag(tag), false) = (&nested.reference, pinned) {
                         plan.warnings.push(unpinned_warning(
                             &key,
                             &call.source_raw,
@@ -864,8 +867,13 @@ mod tests {
     use super::*;
     use crate::interface::TestCloudProvider;
 
+    /// A catalog without the packages these tests push.
     fn handler() -> GenericCloudHandler {
-        GenericCloudHandler::with_provider(Arc::new(TestCloudProvider::new()), None)
+        let mut provider = TestCloudProvider::new();
+        provider
+            .expect_get_module_version()
+            .returning(|_, _, _| Ok(None));
+        GenericCloudHandler::with_provider(Arc::new(provider), None)
     }
 
     fn write(root: &Path, files: &[(&str, &str)]) {

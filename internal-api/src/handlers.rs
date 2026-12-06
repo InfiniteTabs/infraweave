@@ -229,7 +229,8 @@ pub async fn get_all_versions_for_module(payload: &Value) -> Result<Value> {
 /// it the same way.
 pub async fn describe_oci_module(payload: &Value) -> Result<Value> {
     let source = get_param!(payload, "source");
-    let module = env_common::logic::stack_hcl::describe_oci_source(source).await?;
+    let handler = env_common::interface::GenericCloudHandler::default().await;
+    let module = env_common::logic::stack_hcl::describe_oci_source(&handler, source).await?;
     let mut entry = serde_json::to_value(&module)?;
     entry["source"] = json!(source);
     Ok(json!([entry]))

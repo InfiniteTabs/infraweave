@@ -10,12 +10,16 @@ use oci_client::{
     manifest::{OciImageManifest, OCI_IMAGE_MEDIA_TYPE},
     Client, Reference,
 };
+use stack_compose::{parse_module_source, ModuleSource, OciReference, OciSource};
 
 use crate::errors::ModuleError;
+use crate::interface::GenericCloudHandler;
+use crate::logic::api_promote::track_of_version;
 use crate::logic::oci_module::{
     module_package_layer, protocol_for, registry_auth, MODULE_PACKAGE_ARTIFACT_TYPE,
     MODULE_PACKAGE_LAYER_TYPE,
 };
+use crate::logic::stack_hcl::{compose_config, fetch_version};
 
 /// Where publishing pushes modules, e.g. `ghcr.io/acme/modules`. Unset, nothing is pushed.
 pub const MODULE_OCI_REPOSITORY_ENV: &str = "INFRAWEAVE_MODULE_OCI_REPOSITORY";
@@ -201,6 +205,57 @@ async fn existing(
     }
 }
 
+/// The catalog version publishing pushed as `source`'s tag, if it was one.
+pub async fn published_version(
+    handler: &GenericCloudHandler,
+    source: &OciSource,
+) -> Option<ModuleResp> {
+    let OciReference::Tag(tag) = &source.reference else {
+        return None;
+    };
+    let module = source.repository.rsplit('/').next()?;
+    // Semver has no `_`, so it can only be a `+` that `package_tag` replaced.
+    let version = tag.replace('_', "+");
+    env_utils::semver_parse(&version).ok()?;
+    let record = fetch_version(handler, module, &track_of_version(&version), &version)
+        .await
+        .ok()??;
+    let pushed = record.package.as_ref()?;
+    match parse_module_source(&pushed.source, &compose_config()) {
+        Ok(ModuleSource::Oci(pushed))
+            if pushed.registry == source.registry
+                && pushed.repository == source.repository
+                && pushed.reference == source.reference =>
+        {
+            Some(record)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `source`'s tag is one publishing pushed, pulled as `digest`. Publishing never moves
+/// such a tag, so it pins its version as surely as a digest; one moved since is refused.
+pub async fn published_tag(
+    handler: &GenericCloudHandler,
+    source: &OciSource,
+    digest: &str,
+) -> Result<bool, ModuleError> {
+    let Some(record) = published_version(handler, source).await else {
+        return Ok(false);
+    };
+    let pushed = record
+        .package
+        .unwrap_or_else(|| unreachable!("a published package"));
+    if pushed.digest == digest {
+        return Ok(true);
+    }
+    Err(ModuleError::ValidationError(format!(
+        "{} is {} {} as InfraWeave published it, {}, but the tag now points at {digest}: it \
+         was moved",
+        source.raw, record.module, record.version, pushed.digest
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,11 +280,18 @@ mod oci_registry_tests {
     //! Against a local registry:
     //! `docker run -d -p 5055:5000 registry:2`, then
     //! `INFRAWEAVE_TEST_OCI_REGISTRY=localhost:5055 cargo test -p env_common -- --ignored`.
+    //! Without a stored InfraWeave login (e.g. `HOME=$(mktemp -d)`), which would send catalog
+    //! lookups to the API instead of the test's catalog.
+
+    use std::sync::Arc;
 
     use stack_compose::{parse_module_source, ComposeConfig, ModuleSource};
 
     use super::*;
-    use crate::logic::oci_module::pull_module_package;
+    use crate::interface::TestCloudProvider;
+    use crate::logic::oci_module::{pull_module_package, OCI_REGISTRIES_ENV};
+    use crate::logic::stack_hcl::describe_oci_source;
+    use crate::logic::vendor_plan::plan_directory;
 
     fn registry() -> String {
         std::env::var("INFRAWEAVE_TEST_OCI_REGISTRY").expect("INFRAWEAVE_TEST_OCI_REGISTRY")
@@ -305,5 +367,94 @@ mod oci_registry_tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("never replaced"), "{error}");
+    }
+
+    /// A catalog holding `record` and nothing else.
+    fn catalog_with(record: ModuleResp) -> GenericCloudHandler {
+        let mut provider = TestCloudProvider::new();
+        provider
+            .expect_get_module_version()
+            .returning(move |module, track, version| {
+                Ok(
+                    (module == record.module && track == record.track && version == record.version)
+                        .then(|| record.clone()),
+                )
+            });
+        GenericCloudHandler::with_provider(Arc::new(provider), None)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a local OCI registry"]
+    async fn oci_registry_a_published_tag_pins_its_version_until_it_is_moved() {
+        let prefix = format!("{}/modules", registry());
+        let mut record = module("0.2.0-dev");
+        let package = push_to(&prefix, &record, &zip_of("variable \"name\" {}\n"))
+            .await
+            .expect("pushes");
+        record.package = Some(package.clone());
+        let handler = catalog_with(record.clone());
+
+        // Described from the catalog, with no registry allowed for pulling.
+        std::env::remove_var(OCI_REGISTRIES_ENV);
+        let described = describe_oci_source(&handler, &package.source)
+            .await
+            .expect("described from the catalog");
+        assert_eq!(described.version, "0.2.0-dev");
+        assert_eq!(described.digest.as_deref(), Some(package.digest.as_str()));
+
+        // A module calling it by its tag is published without a warning about the tag.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("main.tf"),
+            format!("module \"dep\" {{\n  source = \"{}\"\n}}\n", package.source),
+        )
+        .unwrap();
+        let plan = plan_directory(&handler, dir.path(), "web")
+            .await
+            .expect("plans");
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+
+        // Pointed at other content by hand, the tag is refused.
+        let other = push_to(
+            &prefix,
+            &module("0.2.0-dev.moved"),
+            &zip_of("variable \"other\" {}\n"),
+        )
+        .await
+        .expect("pushes");
+        let ModuleSource::Oci(target) =
+            parse_module_source(&package.source, &ComposeConfig::default()).unwrap()
+        else {
+            panic!("an oci source");
+        };
+        let client = Client::new(ClientConfig {
+            protocol: protocol_for(&target.registry),
+            ..Default::default()
+        });
+        let auth = registry_auth(&target.registry);
+        let moved_from = Reference::with_digest(
+            target.registry.clone(),
+            target.repository.clone(),
+            other.digest.clone(),
+        );
+        let (raw, _) = client
+            .pull_manifest_raw(&moved_from, &auth, &[OCI_IMAGE_MEDIA_TYPE])
+            .await
+            .unwrap();
+        let version_tag = Reference::with_tag(
+            target.registry.clone(),
+            target.repository.clone(),
+            "0.2.0-dev".to_string(),
+        );
+        client
+            .push_manifest_raw(&version_tag, raw, OCI_IMAGE_MEDIA_TYPE.parse().unwrap())
+            .await
+            .unwrap();
+
+        let error = match plan_directory(&handler, dir.path(), "web").await {
+            Ok(_) => panic!("a moved tag is refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains("was moved"), "{error}");
     }
 }
