@@ -614,10 +614,22 @@ pub(crate) async fn finish_stack_publish(
                 ),
             }
         }
-        info!("HTTP mode: Sending built stack to API for upload and storage");
+        info!("HTTP mode: Uploading the built stack, then publishing it through the API");
         let module_json = serde_json::to_value(module)
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize stack: {}", e)))?;
-        http_client::http_publish_stack(zip_base64, &module_json)
+        let zip = base64
+            .decode(zip_base64)
+            .map_err(|e| ModuleError::PublishError(format!("The stack zip is not base64: {e}")))?;
+        let zip_digest = env_utils::sha256_digest(&zip);
+        http_client::http_upload_for_publish(
+            "stack",
+            &module.module,
+            &module.track,
+            &std::collections::BTreeMap::from([(zip_digest.clone(), zip)]),
+        )
+        .await
+        .map_err(|e| ModuleError::PublishError(format!("Failed to upload stack: {}", e)))?;
+        http_client::http_publish_stack(&zip_digest, &module_json)
             .await
             .map_err(|e| ModuleError::PublishError(format!("Failed to upload stack: {}", e)))?;
         info!("Stack uploaded successfully via HTTP API");

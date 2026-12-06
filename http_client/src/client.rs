@@ -782,9 +782,40 @@ pub fn is_http_mode_enabled() -> bool {
     get_api_endpoint().is_ok()
 }
 
-/// Publish a module via HTTP API
+/// Puts each object, by digest, straight into storage through URLs the API signs for whoever may
+/// publish the `kind` `name` on `track`, so the publish request names them instead of carrying them.
+pub async fn http_upload_for_publish(
+    kind: &str,
+    name: &str,
+    track: &str,
+    objects: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    let response = http_post(
+        &format!("/api/v1/{kind}/publish/uploads"),
+        &json!({ "name": name, "track": track, "digests": objects.keys().collect::<Vec<_>>() }),
+    )
+    .await?;
+    for (digest, bytes) in objects {
+        let url = response["uploads"][digest]
+            .as_str()
+            .ok_or_else(|| anyhow!("The API gave no upload URL for {digest}"))?;
+        shared_client()
+            .put(url)
+            // Azure Blob Storage requires it; S3 ignores it.
+            .header("x-ms-blob-type", "BlockBlob")
+            .timeout(Duration::from_secs(600))
+            .body(bytes.clone())
+            .send()
+            .await
+            .and_then(|response| response.error_for_status())
+            .with_context(|| format!("Failed to upload {digest}"))?;
+    }
+    Ok(())
+}
+
+/// Publish a module via HTTP API, its zip and mirror objects uploaded by digest beforehand
 pub async fn http_publish_module(
-    zip_base64: &str,
+    zip_digest: &str,
     module_json: &Value,
     track: &str,
     version: &str,
@@ -793,7 +824,7 @@ pub async fn http_publish_module(
 ) -> Result<Value> {
     let path = "/api/v1/module/publish";
     let body = serde_json::json!({
-        "zip_base64": zip_base64,
+        "zip_digest": zip_digest,
         "module": module_json,
         "track": track,
         "version": version,
@@ -888,10 +919,10 @@ pub async fn http_publish_policy(zip_base64: &str, policy_json: &Value) -> Resul
     http_post(path, &body).await
 }
 
-/// Publish a stack via HTTP API
-pub async fn http_publish_stack(zip_base64: &str, module_json: &Value) -> Result<Value> {
+/// Publish a stack via HTTP API, its zip uploaded by digest beforehand
+pub async fn http_publish_stack(zip_digest: &str, module_json: &Value) -> Result<Value> {
     let payload = serde_json::json!({
-        "zip_base64": zip_base64,
+        "zip_digest": zip_digest,
         "module": module_json,
     });
     http_post("/api/v1/stack/publish", &payload).await

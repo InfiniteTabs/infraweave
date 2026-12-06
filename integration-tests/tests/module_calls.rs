@@ -147,10 +147,105 @@ mod module_calls_tests {
             .collect()
     }
 
+    /// Sets variables until dropped, then puts back what was there.
+    struct EnvGuard(Vec<(&'static str, Option<String>)>);
+
+    impl EnvGuard {
+        fn set(vars: &[(&'static str, String)]) -> Self {
+            let saved = vars
+                .iter()
+                .map(|(name, _)| (*name, env::var(name).ok()))
+                .collect();
+            for (name, value) in vars {
+                env::set_var(name, value);
+            }
+            Self(saved)
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (name, value) in &self.0 {
+                match value {
+                    Some(value) => env::set_var(name, value),
+                    None => env::remove_var(name),
+                }
+            }
+        }
+    }
+
+    /// Bytes that do not compress, so a zip holding them is as large as they are.
+    fn incompressible(len: usize) -> Vec<u8> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
     async fn publish(handler: &GenericCloudHandler, dir: &Path, version: &str) {
         env_common::publish_module(handler, dir.to_str().unwrap(), "dev", Some(version), None)
             .await
             .unwrap_or_else(|e| panic!("publishing {}: {e:?}", dir.display()));
+    }
+
+    /// Whether `digest` was uploaded for a publish rather than sent in its request.
+    async fn uploaded(handler: &GenericCloudHandler, digest: &str) -> bool {
+        let key = format!("uploads/{}", digest.replacen(':', "/", 1));
+        let url = handler
+            .generate_presigned_url(&key, "modules")
+            .await
+            .unwrap();
+        reqwest::get(&url)
+            .await
+            .is_ok_and(|response| response.status().is_success())
+    }
+
+    /// Deploys `claim` with the runner and returns the deployment's outputs.
+    async fn deploy(handler: &GenericCloudHandler, claim: &str) -> String {
+        let claim: serde_yaml::Value = serde_yaml::from_str(claim).unwrap();
+        let environment = "default/playground".to_string();
+        let (_job_id, deployment_id, payload_with_variables) = run_claim(
+            handler,
+            &claim,
+            &environment,
+            "apply",
+            vec![],
+            ExtraData::None,
+            "",
+        )
+        .await
+        .expect("the claim is accepted");
+
+        env::set_var(
+            "PAYLOAD",
+            serde_json::to_string(&payload_with_variables.payload).unwrap(),
+        );
+        env::set_var("TF_BUCKET", "tf-state");
+        env::set_var("REGION", "us-west-2");
+        if handler.get_cloud_provider() == "azure" {
+            env::set_var("CONTAINER_GROUP_NAME", "running-test-job-id");
+            env::set_var("ACCOUNT_ID", "dummy-account-id");
+            env::set_var("STORAGE_ACCOUNT", "devstoreaccount1");
+            env::set_var("RESOURCE_GROUP_NAME", "dummy-resource-group");
+        }
+        let working = tempfile::tempdir().unwrap();
+        let _guard = RestoreDir::new(working.path());
+        run_terraform_runner(handler)
+            .await
+            .expect("the runner deploys from the mirror alone");
+
+        let deployment = handler
+            .get_deployment(&deployment_id, &environment, false)
+            .await
+            .unwrap()
+            .expect("the deployment exists");
+        assert_eq!(deployment.status, DeploymentStatus::Successful);
+        deployment.output.to_string()
     }
 
     #[tokio::test]
@@ -323,55 +418,156 @@ mod module_calls_tests {
             drop(repository);
             env::remove_var("INFRAWEAVE_MODULE_OCI_REPOSITORY");
 
-            let claim: serde_yaml::Value = serde_yaml::from_str(
+            let output = deploy(
+                &handler,
                 "apiVersion: infraweave.io/v1\nkind: Web\nmetadata:\n  name: web-calls\nspec:\n  \
                  region: us-west-2\n  moduleVersion: 0.1.0-dev\n  variables: {}\n",
             )
-            .unwrap();
-            let environment = "default/playground".to_string();
-            let (_job_id, deployment_id, payload_with_variables) = run_claim(
-                &handler,
-                &claim,
-                &environment,
-                "apply",
-                vec![],
-                ExtraData::None,
-                "",
-            )
-            .await
-            .expect("the claim is accepted");
-
-            env::set_var(
-                "PAYLOAD",
-                serde_json::to_string(&payload_with_variables.payload).unwrap(),
-            );
-            env::set_var("TF_BUCKET", "tf-state");
-            env::set_var("REGION", "us-west-2");
-            if handler.get_cloud_provider() == "azure" {
-                env::set_var("CONTAINER_GROUP_NAME", "running-test-job-id");
-                env::set_var("ACCOUNT_ID", "dummy-account-id");
-                env::set_var("STORAGE_ACCOUNT", "devstoreaccount1");
-                env::set_var("RESOURCE_GROUP_NAME", "dummy-resource-group");
-            }
-            let working = tempfile::tempdir().unwrap();
-            let _guard = RestoreDir::new(working.path());
-            run_terraform_runner(&handler)
-                .await
-                .expect("the runner deploys from the mirror alone");
-
-            let deployment = handler
-                .get_deployment(&deployment_id, &environment, false)
-                .await
-                .unwrap()
-                .expect("the deployment exists");
-            assert_eq!(deployment.status, DeploymentStatus::Successful);
-            let output = deployment.output.to_string();
+            .await;
             for outer in kinds {
                 for inner in kinds {
                     let url = format!("https://{outer}-{inner}.example.com");
                     assert!(output.contains(&url), "{url} in {output}");
                 }
             }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn published_through_the_api_deploys_from_the_mirror() {
+        test_scaffold(|ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            env_common::publish_provider(
+                &handler,
+                current_dir.join("providers/aws-5/").to_str().unwrap(),
+                Some("0.1.2"),
+            )
+            .await
+            .unwrap();
+
+            // Its copy in the mirror is more than the API takes in one request.
+            let repository = tempfile::tempdir().unwrap();
+            write(repository.path(), &[("modules/net/main.tf", LEAF)]);
+            fs::write(repository.path().join("blob.bin"), incompressible(3 << 20)).unwrap();
+            git(repository.path(), &["init", "-q"]);
+            git(repository.path(), &["add", "."]);
+            git(repository.path(), &["commit", "-q", "-m", "net"]);
+            git(repository.path(), &["tag", "v1"]);
+
+            let web = tempfile::tempdir().unwrap();
+            write(
+                web.path(),
+                &[
+                    ("module.yaml", &module_yaml("web", "Web")),
+                    (
+                        "main.tf",
+                        &format!(
+                            "{PROVIDERS}module \"git\" {{\n  source = \"git::file://{}//modules/net?ref=v1\"\n  name   = \"api\"\n}}\noutput \"url\" {{\n  value = module.git.url\n}}\n",
+                            repository.path().display()
+                        ),
+                    ),
+                ],
+            );
+
+            let port = internal_api::local_setup::start_test_server();
+            let config = tempfile::tempdir().unwrap();
+            let api = EnvGuard::set(&[
+                ("INFRAWEAVE_API_ENDPOINT", format!("http://127.0.0.1:{port}")),
+                ("INFRAWEAVE_CONFIG_DIR", config.path().display().to_string()),
+            ]);
+            write(
+                config.path(),
+                &[(
+                    "tokens.json",
+                    &json!({
+                        "access_token": http_client::LOCAL_TOKEN,
+                        "id_token": http_client::LOCAL_TOKEN,
+                        "api_endpoint": format!("http://127.0.0.1:{port}"),
+                    })
+                    .to_string(),
+                )],
+            );
+            publish(&handler, web.path(), "0.1.0-dev").await;
+            let site = tempfile::tempdir().unwrap();
+            write(
+                site.path(),
+                &[
+                    (
+                        "stack.yaml",
+                        "apiVersion: infraweave.io/v1\nkind: Stack\nmetadata:\n  name: site\nspec:\n  \
+                         stackName: Site\n  description: Calls web.\n  reference: \
+                         https://example.com/site\n",
+                    ),
+                    (
+                        "main.tf",
+                        "module \"web\" {\n  source  = \"infraweave::dev/web\"\n  version = \"0.1.0-dev\"\n}\noutput \"url\" {\n  value = module.web.url\n}\n",
+                    ),
+                ],
+            );
+            env_common::publish_stack(
+                &handler,
+                site.path().to_str().unwrap(),
+                "dev",
+                Some("0.1.0-dev"),
+                None,
+            )
+            .await
+            .expect("the stack is published through the API");
+            drop(api);
+
+            let published = handler
+                .get_module_version("web", "dev", "0.1.0-dev")
+                .await
+                .unwrap()
+                .expect("web is published");
+            let entry = &published.module_cache[0];
+            assert_eq!(entry.key, "git");
+            let mirrored = handler
+                .get_mirror_record(&entry.package.digest)
+                .await
+                .unwrap()
+                .expect("the git package is in the mirror");
+            assert_eq!(mirrored.kind, "git");
+            let stack = handler
+                .get_stack_version("site", "dev", "0.1.0-dev")
+                .await
+                .unwrap()
+                .expect("site is published");
+            assert_eq!(
+                stack
+                    .module_cache
+                    .iter()
+                    .map(|entry| entry.key.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["web.git"]
+            );
+            for digest in [
+                published.digest.as_deref().unwrap(),
+                &entry.package.digest,
+                stack.digest.as_deref().unwrap(),
+            ] {
+                assert!(uploaded(&handler, digest).await, "{digest} was uploaded");
+            }
+            assert!(!uploaded(&handler, &env_utils::sha256_digest(b"never sent")).await);
+            drop(repository);
+
+            let output = deploy(
+                &handler,
+                "apiVersion: infraweave.io/v1\nkind: Web\nmetadata:\n  name: web-api\nspec:\n  \
+                 region: us-west-2\n  moduleVersion: 0.1.0-dev\n  variables: {}\n",
+            )
+            .await;
+            assert!(output.contains("https://api.example.com"), "{output}");
+
+            let output = deploy(
+                &handler,
+                "apiVersion: infraweave.io/v1\nkind: Site\nmetadata:\n  name: site-api\nspec:\n  \
+                 region: us-west-2\n  stackVersion: 0.1.0-dev\n  variables: {}\n",
+            )
+            .await;
+            assert!(output.contains("https://api.example.com"), "{output}");
         })
         .await;
     }
