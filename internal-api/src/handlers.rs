@@ -548,14 +548,45 @@ pub async fn deprecate_stack(payload: &Value) -> Result<Value> {
     .await
 }
 
+/// A URL to upload each object of a publish to, by digest.
+pub async fn upload_urls(digests: &[String]) -> Result<Value> {
+    let handler = env_common::interface::GenericCloudHandler::default().await;
+    let urls = env_common::logic::publish_uploads::upload_urls(&handler, digests).await?;
+    Ok(json!({ "uploads": urls }))
+}
+
+/// The zip as base64 and the mirror copies, each sent in the payload or uploaded and named by
+/// digest. Uploads are read with the API's own access, which signed their URLs.
+async fn received(
+    handler: &env_common::interface::GenericCloudHandler,
+    payload: &Value,
+) -> Result<(String, Vec<env_common::logic::oci_mirror::MirrorCopy>)> {
+    use base64::Engine;
+    use env_common::logic::{oci_mirror, publish_uploads};
+
+    let zip = payload.get("zip_base64").and_then(Value::as_str);
+    let zip_digest = payload.get("zip_digest").and_then(Value::as_str);
+    if zip.is_none() && zip_digest.is_none() {
+        return Err(anyhow!("Missing 'zip_base64' or 'zip_digest' parameter"));
+    }
+    let mut wanted = oci_mirror::uploaded_objects(payload.get("mirror"));
+    if zip.is_none() {
+        wanted.extend(zip_digest.map(String::from));
+    }
+    let uploaded = publish_uploads::take_uploads(handler, &wanted).await?;
+
+    let zip_base64 = match (zip, zip_digest) {
+        (Some(zip), _) => zip.to_string(),
+        (None, Some(digest)) => base64::engine::general_purpose::STANDARD.encode(&uploaded[digest]),
+        (None, None) => unreachable!("refused above"),
+    };
+    let mirror = oci_mirror::mirror_copies_from_payload(payload.get("mirror"), &uploaded)?;
+    Ok((zip_base64, mirror))
+}
+
 pub async fn publish_module(payload: &Value) -> Result<Value> {
     use env_common::interface::GenericCloudHandler;
     use env_defs::ModuleResp;
-
-    let zip_base64 = payload
-        .get("zip_base64")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("Missing 'zip_base64' parameter"))?;
 
     let module_json = payload
         .get("module")
@@ -566,18 +597,17 @@ pub async fn publish_module(payload: &Value) -> Result<Value> {
 
     let handler = GenericCloudHandler::default().await;
     let all_regions = handler.get_all_regions().await?;
+    let (zip_base64, mirror) = received(&handler, payload).await?;
 
     with_publish_scope(
         "module".to_string(),
         module.module.clone(),
         Some(module.track.clone()),
         async {
-            let mirror =
-                env_common::logic::oci_mirror::mirror_copies_from_payload(payload.get("mirror"))?;
             env_common::logic::server_publish_module(
                 &handler,
                 &module,
-                zip_base64,
+                &zip_base64,
                 &mirror,
                 &all_regions,
             )
@@ -596,11 +626,6 @@ pub async fn publish_stack(payload: &Value) -> Result<Value> {
     use env_common::interface::GenericCloudHandler;
     use env_defs::ModuleResp;
 
-    let zip_base64 = payload
-        .get("zip_base64")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("Missing 'zip_base64' parameter"))?;
-
     let module_json = payload
         .get("module")
         .ok_or_else(|| anyhow!("Missing 'module' parameter"))?;
@@ -610,13 +635,14 @@ pub async fn publish_stack(payload: &Value) -> Result<Value> {
 
     let handler = GenericCloudHandler::default().await;
     let all_regions = handler.get_all_regions().await?;
+    let (zip_base64, _) = received(&handler, payload).await?;
 
     with_publish_scope(
         "stack".to_string(),
         module.module.clone(),
         Some(module.track.clone()),
         async {
-            env_common::logic::server_publish_stack(&handler, &module, zip_base64, &all_regions)
+            env_common::logic::server_publish_stack(&handler, &module, &zip_base64, &all_regions)
                 .await?;
 
             Ok(json!({

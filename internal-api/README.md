@@ -178,7 +178,7 @@ All routes return JSON. See [API_EXAMPLES.md](./API_EXAMPLES.md).
 
 Routes under `/api/v1/deployment*`, `/api/v1/deployments*`, `/api/v1/plan*`, `/api/v1/logs*`, `/api/v1/events*`, `/api/v1/change_record*`, `/api/v1/change_record_graph*`, `/api/v1/deployment_graph*`, `/api/v1/cost*`, `/api/v1/costs*`, `/api/v1/cost_resources*`, `/api/v1/cost_tags*`, `/api/v1/job_status*`, `/api/v1/provider/download`, `/api/v1/apply`, `/api/v1/destroy`, and `/api/v1/reapply` require project-level JWT authorization.
 
-Publish and deprecate routes (`/api/v1/module/publish`, `/api/v1/stack/publish`, `/api/v1/provider/publish`, and `*/deprecate`) require publish-level JWT authorization. Publish rights are derived from CI/CD identity-provider claims (GitHub Actions OIDC today) and evaluated by the Rego publish policy.
+Publish and deprecate routes (`/api/v1/module/publish`, `/api/v1/stack/publish`, their `*/uploads`, `/api/v1/provider/publish`, and `*/deprecate`) require publish-level JWT authorization. Publish rights are derived from CI/CD identity-provider claims (GitHub Actions OIDC today) and evaluated by the Rego publish policy.
 
 The full design, configuration reference, and GitHub OIDC examples for single-repo and monorepo layouts live in [src/publish_auth/README.md](src/publish_auth/README.md).
 
@@ -240,12 +240,14 @@ The query is always grouped by the `INFRAWEAVE_DEPLOYMENT_ID` tag first and unta
 - `GET /api/v1/modules/versions/{track}/{module}`
 - `PUT /api/v1/module/{track}/{module}/{version}/deprecate` *(publish auth)*
 - `POST /api/v1/module/publish` *(publish auth)*
+- `POST /api/v1/module/publish/uploads` *(publish auth)*: a URL to upload each object of a publish to, by digest, so the publish names them instead of carrying them
 - `GET /api/v1/stacks`
 - `GET /api/v1/stack/{track}/{stack_name}/{stack_version}`
 - `GET /api/v1/stack/{track}/{stack_name}/{stack_version}/download`
 - `GET /api/v1/stacks/versions/{track}/{stack}`
 - `PUT /api/v1/stack/{track}/{stack}/{version}/deprecate` *(publish auth)*
 - `POST /api/v1/stack/publish` *(publish auth)*
+- `POST /api/v1/stack/publish/uploads` *(publish auth)*
 
 **Providers:**
 - `GET /api/v1/providers`

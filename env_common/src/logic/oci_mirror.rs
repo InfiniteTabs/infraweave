@@ -298,9 +298,23 @@ pub fn mirror_payload(copies: &[MirrorCopy]) -> serde_json::Value {
     )
 }
 
-/// Refuses a copy whose objects do not match their digests or that lacks what its record names.
+/// The objects a payload names without their bytes, to be taken from uploads.
+pub fn uploaded_objects(payload: Option<&serde_json::Value>) -> Vec<String> {
+    payload
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["objects"].as_object().into_iter().flatten())
+        .filter(|(_, bytes)| bytes.is_null())
+        .map(|(digest, _)| digest.clone())
+        .collect()
+}
+
+/// An object comes as base64, or as null with its bytes in `uploaded`. Refuses a copy whose
+/// objects do not match their digests or that lacks what its record names.
 pub fn mirror_copies_from_payload(
     payload: Option<&serde_json::Value>,
+    uploaded: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<MirrorCopy>, ModuleError> {
     let invalid = |reason: String| ModuleError::ValidationError(format!("mirror: {reason}"));
     let mut copies = Vec::new();
@@ -309,10 +323,17 @@ pub fn mirror_copies_from_payload(
             .map_err(|e| invalid(format!("a record could not be read: {e}")))?;
         let mut objects = BTreeMap::new();
         for (digest, encoded) in entry["objects"].as_object().into_iter().flatten() {
-            let bytes = encoded
-                .as_str()
-                .and_then(|encoded| base64.decode(encoded).ok())
-                .ok_or_else(|| invalid(format!("{digest} is not base64")))?;
+            let bytes = if encoded.is_null() {
+                uploaded
+                    .get(digest)
+                    .cloned()
+                    .ok_or_else(|| invalid(format!("{digest} was neither sent nor uploaded")))?
+            } else {
+                encoded
+                    .as_str()
+                    .and_then(|encoded| base64.decode(encoded).ok())
+                    .ok_or_else(|| invalid(format!("{digest} is not base64")))?
+            };
             objects.insert(digest.clone(), bytes);
         }
         copies.push(MirrorCopy { record, objects });
@@ -619,5 +640,35 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn a_copy_takes_the_objects_it_names_without_bytes_from_uploads() {
+        let copy = copy();
+        let (sent, uploaded) = {
+            let mut objects = copy.objects.iter();
+            (objects.next().unwrap(), objects.next().unwrap())
+        };
+        let payload = json!([{
+            "record": copy.record,
+            "objects": {
+                sent.0.clone(): base64.encode(sent.1),
+                uploaded.0.clone(): null,
+            },
+        }]);
+
+        assert_eq!(uploaded_objects(Some(&payload)), vec![uploaded.0.clone()]);
+        let copies = mirror_copies_from_payload(
+            Some(&payload),
+            &BTreeMap::from([(uploaded.0.clone(), uploaded.1.clone())]),
+        )
+        .unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].objects, copy.objects);
+
+        let error = mirror_copies_from_payload(Some(&payload), &BTreeMap::new())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("neither sent nor uploaded"), "{error}");
     }
 }
