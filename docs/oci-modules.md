@@ -125,6 +125,10 @@ deployed with unconfigured providers.
   A region that already holds a package is not sent it again, and keeps the
   record of when it first got it. Publishing, and the API, refuse a recorded
   call whose package is not named by a sha256 or not stored under it.
+- Only the machine that publishes reaches the sources, with its own access.
+  Publishing through the API, it uploads everything it fetched straight to
+  storage; the API checks each object against its digest and stores it without
+  reaching a registry, git host or URL itself.
 - A call that does not name exactly one thing gets a warning saying why, and
   what the version being published freezes it as: a version range such as
   `~> 5.0`, an OCI tag, a git branch or tag rather than a commit, an archive URL,
