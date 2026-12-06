@@ -8,6 +8,7 @@
 mod cli_http;
 mod infra;
 mod module;
+mod module_calls;
 mod operator;
 mod provider;
 mod python_sdk;

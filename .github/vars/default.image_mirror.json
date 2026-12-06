@@ -42,5 +42,9 @@
     {
         "from": "testcontainers/ryuk:0.11.0",
         "to": "ryuk:0.11.0"
+    },
+    {
+        "from": "registry:2",
+        "to": "registry:2"
     }
 ]
