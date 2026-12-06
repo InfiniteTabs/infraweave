@@ -786,6 +786,7 @@ pub async fn publish_stack_hcl(
         digest: None,
         oci_artifact_set,
         zip_dir: None,
+        package: None,
         module_cache,
         bundled_modules: Vec::new(),
         stack_data: Some(stack_data_of(&composed.calls)),

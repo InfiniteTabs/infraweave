@@ -58,6 +58,16 @@ pub struct CachedModule {
     pub dir: String,
 }
 
+/// A published module as an OpenTofu module package, which plain OpenTofu installs from `oci://`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct ModulePackage {
+    /// `oci://<registry>/<repository>?tag=<version>`, as a call writes it.
+    pub source: String,
+    /// `sha256:<hex>` of the manifest the tag pointed at when the version was published.
+    pub digest: String,
+}
+
 /// What the runner fetches for a cached module, and checks it against.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -161,6 +171,9 @@ pub struct ModuleResp {
     /// keeps the zip of the version it was promoted from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zip_dir: Option<String>,
+    /// Where publishing pushed the module as an OpenTofu module package, if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<ModulePackage>,
     pub version_diff: Option<ModuleVersionDiff>,
     pub cpu: String,
     pub memory: String,
