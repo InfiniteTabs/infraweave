@@ -169,7 +169,9 @@ pub(crate) async fn deprecate_stack(
 
 #[derive(Deserialize)]
 pub(crate) struct PublishModuleBody {
-    zip_base64: String,
+    /// The zip, unless it was uploaded and `zip_digest` names it.
+    zip_base64: Option<String>,
+    zip_digest: Option<String>,
     module: Value,
     track: Option<String>,
     version: Option<String>,
@@ -183,6 +185,7 @@ pub(crate) struct PublishModuleBody {
 fn module_payload(body: PublishModuleBody, track: String, version: String) -> Value {
     json!({
         "zip_base64": body.zip_base64,
+        "zip_digest": body.zip_digest,
         "module": body.module,
         "track": track,
         "version": version,
@@ -309,6 +312,7 @@ pub(crate) async fn publish_stack(
     handle_result(
         handlers::publish_stack(&json!({
             "zip_base64": body.zip_base64,
+            "zip_digest": body.zip_digest,
             "module": body.module,
             "track": stack_track,
             "version": stack_version,
@@ -318,6 +322,54 @@ pub(crate) async fn publish_stack(
     )
     .await
     .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UploadsBody {
+    name: String,
+    track: String,
+    digests: Vec<String>,
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    post,
+    path = "/api/v1/module/publish/uploads",
+    tag = "publish",
+    request_body = serde_json::Value,
+    responses((status = 200, description = "A URL to upload each object to, by digest"))
+))]
+pub(crate) async fn module_uploads(
+    mode: AuthMode,
+    headers: HeaderMap,
+    Json(body): Json<UploadsBody>,
+) -> Response {
+    uploads(mode, &headers, "module", body).await
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    post,
+    path = "/api/v1/stack/publish/uploads",
+    tag = "publish",
+    request_body = serde_json::Value,
+    responses((status = 200, description = "A URL to upload each object to, by digest"))
+))]
+pub(crate) async fn stack_uploads(
+    mode: AuthMode,
+    headers: HeaderMap,
+    Json(body): Json<UploadsBody>,
+) -> Response {
+    uploads(mode, &headers, "stack", body).await
+}
+
+/// Only for whoever may publish what is uploaded.
+async fn uploads(mode: AuthMode, headers: &HeaderMap, kind: &str, body: UploadsBody) -> Response {
+    if let Err(e) = ensure_publish_access(mode, headers, kind, &body.name, Some(&body.track)).await
+    {
+        return e.into_response();
+    }
+    handle_result(handlers::upload_urls(&body.digests).await)
+        .await
+        .into_response()
 }
 
 #[derive(Deserialize)]

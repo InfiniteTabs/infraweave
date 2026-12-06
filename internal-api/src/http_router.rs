@@ -93,6 +93,8 @@ use utoipa_swagger_ui::SwaggerUi;
         // Publish
         crate::publish_routes::publish_module,
         crate::publish_routes::publish_stack,
+        crate::publish_routes::module_uploads,
+        crate::publish_routes::stack_uploads,
         crate::publish_routes::publish_provider,
         crate::publish_routes::publish_policy,
         crate::publish_routes::deprecate_module,
@@ -307,6 +309,15 @@ pub fn create_router_with_auth(auth: AuthMode) -> Router {
         .route("/api/v1/module/publish", post(publish_module))
         // Stack publish route - accepts pre-built stacks (same format as modules)
         .route("/api/v1/stack/publish", post(publish_stack))
+        // Where to upload what a publish names by digest
+        .route(
+            "/api/v1/module/publish/uploads",
+            post(crate::publish_routes::module_uploads),
+        )
+        .route(
+            "/api/v1/stack/publish/uploads",
+            post(crate::publish_routes::stack_uploads),
+        )
         // Provider publish route - accepts pre-built providers
         .route("/api/v1/provider/publish", post(publish_provider))
         // Policy publish route - accepts pre-built policies
@@ -2378,6 +2389,25 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn upload_urls_require_publish_auth_context() {
+        for kind in ["module", "stack"] {
+            let response = create_router()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(format!("/api/v1/{kind}/publish/uploads"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"name":"web","track":"dev","digests":[]}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{kind}");
+        }
     }
 
     #[tokio::test]
