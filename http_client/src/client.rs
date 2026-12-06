@@ -919,11 +919,16 @@ pub async fn http_publish_policy(zip_base64: &str, policy_json: &Value) -> Resul
     http_post(path, &body).await
 }
 
-/// Publish a stack via HTTP API, its zip uploaded by digest beforehand
-pub async fn http_publish_stack(zip_digest: &str, module_json: &Value) -> Result<Value> {
+/// Publish a stack via HTTP API, its zip and mirror objects uploaded by digest beforehand
+pub async fn http_publish_stack(
+    zip_digest: &str,
+    module_json: &Value,
+    mirror: &Value,
+) -> Result<Value> {
     let payload = serde_json::json!({
         "zip_digest": zip_digest,
         "module": module_json,
+        "mirror": mirror,
     });
     http_post("/api/v1/stack/publish", &payload).await
 }

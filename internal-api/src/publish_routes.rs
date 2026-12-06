@@ -299,6 +299,7 @@ pub(crate) async fn publish_stack(
         handlers::publish_stack(&json!({
             "zip_base64": body.zip_base64,
             "zip_digest": body.zip_digest,
+            "mirror": body.mirror,
             "module": body.module,
             "track": stack_track,
             "version": stack_version,

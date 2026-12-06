@@ -447,6 +447,40 @@ mod module_calls_tests {
             .await
             .unwrap();
 
+            // `inner` is pushed to an OCI registry, which only this machine needs to reach.
+            let (image, tag) = get_image_name(REGISTRY_IMAGE, "2");
+            let registry = GenericImage::new(&image, &tag)
+                .with_exposed_port(5000.tcp())
+                .with_wait_for(WaitFor::message_on_stderr("listening on"))
+                .start()
+                .await
+                .expect("an OCI registry");
+            let oci_host = format!(
+                "localhost:{}",
+                registry.get_host_port_ipv4(5000).await.unwrap()
+            );
+            let inner = tempfile::tempdir().unwrap();
+            write(
+                inner.path(),
+                &[
+                    ("module.yaml", &module_yaml("inner", "Inner")),
+                    ("main.tf", &format!("{PROVIDERS}{LEAF}")),
+                ],
+            );
+            let pushed = EnvGuard::set(&[(
+                "INFRAWEAVE_MODULE_OCI_REPOSITORY",
+                format!("{oci_host}/modules"),
+            )]);
+            publish(&handler, inner.path(), "0.1.0-dev").await;
+            drop(pushed);
+            let inner_package = handler
+                .get_module_version("inner", "dev", "0.1.0-dev")
+                .await
+                .unwrap()
+                .expect("inner is published")
+                .package
+                .expect("inner was pushed");
+
             // Its copy in the mirror is more than the API takes in one request.
             let repository = tempfile::tempdir().unwrap();
             write(repository.path(), &[("modules/net/main.tf", LEAF)]);
@@ -464,8 +498,9 @@ mod module_calls_tests {
                     (
                         "main.tf",
                         &format!(
-                            "{PROVIDERS}module \"git\" {{\n  source = \"git::file://{}//modules/net?ref=v1\"\n  name   = \"api\"\n}}\noutput \"url\" {{\n  value = module.git.url\n}}\n",
-                            repository.path().display()
+                            "{PROVIDERS}module \"git\" {{\n  source = \"git::file://{}//modules/net?ref=v1\"\n  name   = \"api\"\n}}\nmodule \"oci\" {{\n  source = \"{}\"\n  name   = \"oci\"\n}}\noutput \"url\" {{\n  value = module.git.url\n}}\noutput \"oci\" {{\n  value = module.oci.url\n}}\n",
+                            repository.path().display(),
+                            inner_package.source
                         ),
                     ),
                 ],
@@ -502,7 +537,10 @@ mod module_calls_tests {
                     ),
                     (
                         "main.tf",
-                        "module \"web\" {\n  source  = \"infraweave::dev/web\"\n  version = \"0.1.0-dev\"\n}\noutput \"url\" {\n  value = module.web.url\n}\n",
+                        &format!(
+                            "module \"web\" {{\n  source  = \"infraweave::dev/web\"\n  version = \"0.1.0-dev\"\n}}\nmodule \"inner\" {{\n  source = \"{}\"\n  name   = \"site\"\n}}\noutput \"url\" {{\n  value = module.web.url\n}}\noutput \"inner\" {{\n  value = module.inner.url\n}}\n",
+                            inner_package.source
+                        ),
                     ),
                 ],
             );
@@ -522,35 +560,52 @@ mod module_calls_tests {
                 .await
                 .unwrap()
                 .expect("web is published");
-            let entry = &published.module_cache[0];
-            assert_eq!(entry.key, "git");
-            let mirrored = handler
-                .get_mirror_record(&entry.package.digest)
-                .await
-                .unwrap()
-                .expect("the git package is in the mirror");
-            assert_eq!(mirrored.kind, "git");
+            let cached = |key: &str| {
+                published
+                    .module_cache
+                    .iter()
+                    .find(|entry| entry.key == key)
+                    .unwrap_or_else(|| panic!("{key} is cached"))
+                    .package
+                    .digest
+                    .clone()
+            };
+            let (git_digest, oci_digest) = (cached("git"), cached("oci"));
+            assert_eq!(oci_digest, inner_package.digest);
+            // The API stored what was sent; it never reached the registry itself.
+            let mut layers = Vec::new();
+            for (digest, kind) in [(&git_digest, "git"), (&oci_digest, "oci")] {
+                let mirrored = handler
+                    .get_mirror_record(digest)
+                    .await
+                    .unwrap()
+                    .unwrap_or_else(|| panic!("the {kind} package is in the mirror"));
+                assert_eq!(mirrored.kind, kind);
+                layers.push(mirrored.layer_digest);
+            }
             let stack = handler
                 .get_stack_version("site", "dev", "0.1.0-dev")
                 .await
                 .unwrap()
                 .expect("site is published");
-            assert_eq!(
-                stack
-                    .module_cache
-                    .iter()
-                    .map(|entry| entry.key.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["web.git"]
-            );
+            let mut keys: Vec<&str> = stack
+                .module_cache
+                .iter()
+                .map(|entry| entry.key.as_str())
+                .collect();
+            keys.sort();
+            assert_eq!(keys, vec!["web.git", "web.oci"]);
             for digest in [
                 published.digest.as_deref().unwrap(),
-                &entry.package.digest,
+                &git_digest,
+                &oci_digest,
+                &layers[1],
                 stack.digest.as_deref().unwrap(),
             ] {
                 assert!(uploaded(&handler, digest).await, "{digest} was uploaded");
             }
             assert!(!uploaded(&handler, &env_utils::sha256_digest(b"never sent")).await);
+            registry.rm().await.expect("the registry is removed");
             drop(repository);
 
             let output = deploy(
@@ -559,7 +614,9 @@ mod module_calls_tests {
                  region: us-west-2\n  moduleVersion: 0.1.0-dev\n  variables: {}\n",
             )
             .await;
-            assert!(output.contains("https://api.example.com"), "{output}");
+            for url in ["https://api.example.com", "https://oci.example.com"] {
+                assert!(output.contains(url), "{url} in {output}");
+            }
 
             let output = deploy(
                 &handler,
@@ -567,7 +624,9 @@ mod module_calls_tests {
                  region: us-west-2\n  stackVersion: 0.1.0-dev\n  variables: {}\n",
             )
             .await;
-            assert!(output.contains("https://api.example.com"), "{output}");
+            for url in ["https://api.example.com", "https://site.example.com"] {
+                assert!(output.contains(url), "{url} in {output}");
+            }
         })
         .await;
     }

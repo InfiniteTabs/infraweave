@@ -635,15 +635,21 @@ pub async fn publish_stack(payload: &Value) -> Result<Value> {
 
     let handler = GenericCloudHandler::default().await;
     let all_regions = handler.get_all_regions().await?;
-    let (zip_base64, _) = received(&handler, payload).await?;
+    let (zip_base64, mirror) = received(&handler, payload).await?;
 
     with_publish_scope(
         "stack".to_string(),
         module.module.clone(),
         Some(module.track.clone()),
         async {
-            env_common::logic::server_publish_stack(&handler, &module, &zip_base64, &all_regions)
-                .await?;
+            env_common::logic::server_publish_stack(
+                &handler,
+                &module,
+                &zip_base64,
+                &mirror,
+                &all_regions,
+            )
+            .await?;
 
             Ok(json!({
                 "status": "success",
