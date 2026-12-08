@@ -432,6 +432,7 @@ mod tests {
     #[test]
     fn test_valid_variable_types_object() {
         let module = ModuleResp {
+            digest: None,
             oci_artifact_set: None,
             s3_key: "test/test-0.1.0.zip".to_string(),
             track: "dev".to_string(),
@@ -499,6 +500,7 @@ mod tests {
     #[test]
     fn test_invalid_variable_types_object() {
         let module = ModuleResp {
+            digest: None,
             oci_artifact_set: None,
             s3_key: "test/test-0.1.0.zip".to_string(),
             track: "dev".to_string(),
@@ -568,6 +570,7 @@ mod tests {
     fn test_nullable_variable_with_default_set_to_null() {
         // Create a module with a nullable string variable that has a default value
         let module = ModuleResp {
+            digest: None,
             oci_artifact_set: None,
             s3_key: "test/test-0.1.0.zip".to_string(),
             track: "dev".to_string(),
@@ -646,6 +649,7 @@ mod tests {
     fn test_non_nullable_variable_set_to_null_fails() {
         // Create a module with a NON-nullable string variable
         let module = ModuleResp {
+            digest: None,
             oci_artifact_set: None,
             s3_key: "test/test-0.1.0.zip".to_string(),
             track: "dev".to_string(),
@@ -715,6 +719,7 @@ mod tests {
 
     fn s3bucket_module() -> ModuleResp {
         ModuleResp {
+            digest: None,
             oci_artifact_set: None,
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
             track: "dev".to_string(),

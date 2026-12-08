@@ -319,6 +319,40 @@ pub fn read_tf_from_zip(zip_data: &[u8]) -> io::Result<String> {
     Ok(combined_contents)
 }
 
+/// Unlike [`read_tf_from_zip`], reads every depth.
+pub fn read_tf_files_from_zip(zip_data: &[u8]) -> io::Result<Vec<(String, String)>> {
+    let mut zip = ZipArchive::new(Cursor::new(zip_data)).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Failed to read ZIP archive: {}", e),
+        )
+    })?;
+
+    let mut files = Vec::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Failed to access file in ZIP: {}", e),
+            )
+        })?;
+        let name = file.name()?.into_owned();
+        let downloaded = name.split(['/', '\\']).any(|part| part == ".terraform");
+        if file.is_dir() || downloaded || !name.ends_with(".tf") {
+            continue;
+        }
+        let mut contents = String::new();
+        file.read_to_string(&mut contents).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Failed to read file {}: {}", name, e),
+            )
+        })?;
+        files.push((name, contents));
+    }
+    Ok(files)
+}
+
 pub fn get_terraform_lockfile(zip_data: &[u8]) -> Result<String, anyhow::Error> {
     get_file(zip_data, ".terraform.lock.hcl")
 }
@@ -429,4 +463,51 @@ pub fn clean_root(src: &Path) -> Result<(), anyhow::Error> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut buffer = Vec::new();
+        {
+            let mut zip = ZipWriter::new(Cursor::new(&mut buffer));
+            for (name, contents) in entries {
+                zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(contents.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buffer
+    }
+
+    #[test]
+    fn tf_files_are_read_at_every_depth_except_what_init_downloaded() {
+        let zip = zip_of(&[
+            ("main.tf", "# root"),
+            ("S3Bucket-0.0.56/main.tf", "# module"),
+            ("S3Bucket-0.0.56/modules/policy/main.tf", "# submodule"),
+            (
+                "S3Bucket-0.0.56/.terraform/modules/vpc/main.tf",
+                "# downloaded",
+            ),
+            ("S3Bucket-0.0.56/README.md", "# not terraform"),
+        ]);
+
+        let names: Vec<String> = read_tf_files_from_zip(&zip)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+
+        assert_eq!(
+            names,
+            vec![
+                "main.tf",
+                "S3Bucket-0.0.56/main.tf",
+                "S3Bucket-0.0.56/modules/policy/main.tf",
+            ]
+        );
+    }
 }

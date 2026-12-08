@@ -42,7 +42,7 @@ use crate::{
     interface::GenericCloudHandler,
     logic::{
         api_infra::{get_default_cpu, get_default_memory},
-        api_module::{compare_latest_version, upload_module},
+        api_module::{compare_latest_version, upload_module, verify_stored_zip},
         api_provider::upload_provider_cache,
         tf_input_resolver::TfInputResolver,
         tf_provider_mgmt::TfProviderMgmt,
@@ -246,6 +246,7 @@ pub async fn publish_stack(
                 .await?;
             env_utils::download_zip_to_vec(&url).await?
         };
+        verify_stored_zip(&module, &zip_data)?;
         env_utils::unzip_vec_to(&zip_data, temp_dir)?;
         // Clean modules(remove provider) "iw-generated-providers.tf"
         clean_root(temp_dir).unwrap_or_else(|e| {
@@ -498,7 +499,8 @@ pub async fn publish_stack(
         s3_key: format!(
             "{}/{}-{}.zip",
             stack_manifest.metadata.name, stack_manifest.metadata.name, version
-        ), // s3_key -> "{module}/{module}-{version}.zip"
+        ), // replaced by the content-addressed key when stored, see `content_addressed`
+        digest: None,
         oci_artifact_set,
         stack_data,
         version_diff,
@@ -2576,6 +2578,7 @@ output "bucket2__list_of_strings" {
             deployment_manifest_bucket2,
             ModuleResp {
                 s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+                digest: None,
                 oci_artifact_set: None,
                 track: "dev".to_string(),
                 track_version: "dev#000.000.021".to_string(),
@@ -2880,6 +2883,7 @@ output "bucket2__list_of_strings" {
             deployment_manifest_bucket2,
             ModuleResp {
                 s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+                digest: None,
                 oci_artifact_set: None,
                 track: "dev".to_string(),
                 track_version: "dev#000.000.021".to_string(),
@@ -2994,6 +2998,7 @@ output "bucket2__list_of_strings" {
 
         let module_bucket_0_0_21 = ModuleResp {
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "dev".to_string(),
             track_version: "dev#000.000.021".to_string(),
@@ -3110,6 +3115,7 @@ output "bucket2__list_of_strings" {
 
         let module_bucket_0_0_21 = ModuleResp {
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "dev".to_string(),
             track_version: "dev#000.000.021".to_string(),
@@ -3234,6 +3240,7 @@ output "bucket2__list_of_strings" {
 
         let module_bucket_0_0_21 = ModuleResp {
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "dev".to_string(),
             track_version: "dev#000.000.021".to_string(),
@@ -3358,6 +3365,7 @@ output "bucket2__list_of_strings" {
 
         let module_bucket_0_0_21 = ModuleResp {
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "dev".to_string(),
             track_version: "dev#000.000.021".to_string(),
@@ -3472,6 +3480,7 @@ output "bucket2__list_of_strings" {
 
         let module_bucket_0_0_21 = ModuleResp {
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "dev".to_string(),
             track_version: "dev#000.000.021".to_string(),
@@ -3629,6 +3638,7 @@ output "bucket2__list_of_strings" {
 
         let module_bucket_0_0_21 = ModuleResp {
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "dev".to_string(),
             track_version: "dev#000.000.021".to_string(),
@@ -3754,6 +3764,7 @@ output "bucket2__list_of_strings" {
         // Note: It must include an output named "vpc_id" (i.e. vpcId becomes vpc_id)
         let module_vpc = ModuleResp {
             s3_key: "vpc/vpc-0.0.1.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "prod".to_string(),
             track_version: "prod#000.000.001".to_string(),
@@ -3812,6 +3823,7 @@ output "bucket2__list_of_strings" {
         // ModuleResp for the EC2 instance.
         let module_ec2 = ModuleResp {
             s3_key: "ec2/ec2-0.0.1.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "prod".to_string(),
             track_version: "prod#000.000.001".to_string(),
@@ -3904,6 +3916,7 @@ output "bucket2__list_of_strings" {
             deployment_manifest_bucket2,
             ModuleResp {
                 s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+                digest: None,
                 oci_artifact_set: None,
                 track: "dev".to_string(),
                 track_version: "dev#000.000.021".to_string(),
@@ -3979,6 +3992,7 @@ output "bucket2__list_of_strings" {
             deployment_manifest_bucket2,
             ModuleResp {
                 s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+                digest: None,
                 oci_artifact_set: None,
                 track: "dev".to_string(),
                 track_version: "dev#000.000.021".to_string(),
@@ -4085,6 +4099,7 @@ output "bucket2__list_of_strings" {
     fn s3bucket_module() -> ModuleResp {
         ModuleResp {
             s3_key: "s3bucket/s3bucket-0.0.21.zip".to_string(),
+            digest: None,
             oci_artifact_set: None,
             track: "dev".to_string(),
             track_version: "dev#000.000.021".to_string(),
