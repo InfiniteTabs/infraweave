@@ -1714,6 +1714,7 @@ mod tests {
                 tf_extra_environment_variables: vec![],
                 s3_key: "test-module-1.0.0-beta".to_string(),
                 zip_dir: None,
+                package: None,
                 module_cache: Vec::new(),
                 bundled_modules: Vec::new(),
                 stack_data: None,

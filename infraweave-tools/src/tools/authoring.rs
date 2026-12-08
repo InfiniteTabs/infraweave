@@ -250,6 +250,20 @@ async fn fetch_catalog(
             }
         }
     }
+    // A module publishing pushed is described from the catalog.
+    for call in &parsed.module_calls {
+        if let compose::ModuleSource::Oci(source) = &call.source {
+            let path = format!(
+                "/api/v1/oci/module?source={}",
+                urlencoding::encode(&source.raw)
+            );
+            if let Ok(value) = ctx.api.get_json(&path).await {
+                if let Ok(mut described) = serde_json::from_value::<Vec<ModuleResp>>(value) {
+                    entries.append(&mut described);
+                }
+            }
+        }
+    }
     Ok(entries)
 }
 
@@ -321,6 +335,24 @@ fn to_interface(module: &ModuleResp) -> ModuleInterface {
     )
 }
 
+/// The package publishing pushed, which plain OpenTofu installs; otherwise the catalog address
+/// with `version`.
+fn call_source(
+    cfg: &compose::ComposeConfig,
+    track: &str,
+    entry: &ModuleResp,
+    provider: Option<&str>,
+    version: &str,
+) -> (String, Option<String>) {
+    match &entry.package {
+        Some(package) => (package.source.clone(), None),
+        None => (
+            compose::module_source(cfg, track, &entry.module, provider),
+            Some(version.to_string()),
+        ),
+    }
+}
+
 /// Matches each call to the published version it resolves to.
 fn matched<'a>(
     parsed: &compose::ParsedStack,
@@ -328,6 +360,17 @@ fn matched<'a>(
 ) -> BTreeMap<String, &'a ModuleResp> {
     let mut matched = BTreeMap::new();
     for call in &parsed.module_calls {
+        if let compose::ModuleSource::Oci(source) = &call.source {
+            if let Some(entry) = catalog.iter().find(|entry| {
+                entry
+                    .package
+                    .as_ref()
+                    .is_some_and(|package| package.source == source.raw)
+            }) {
+                matched.insert(call.name.clone(), entry);
+            }
+            continue;
+        }
         let Some(source) = call.infraweave_source() else {
             continue;
         };
@@ -452,11 +495,19 @@ impl Tool for AddModuleCall {
         )
         .context("could not parse published versions")?;
 
-        let latest = latest_by_semver(published, |entry: &ModuleResp| entry.version.as_str())
-            .ok_or_else(|| anyhow!("`{module}` has no published versions on track `{track}`"))?;
+        let available: Vec<String> = published.iter().map(|e| e.version.clone()).collect();
+        let latest = latest_by_semver(published.clone(), |entry: &ModuleResp| {
+            entry.version.as_str()
+        })
+        .ok_or_else(|| anyhow!("`{module}` has no published versions on track `{track}`"))?;
         let version = opt_str(&args, "version")
             .map(str::to_string)
             .unwrap_or_else(|| latest.version.clone());
+        // The version a constraint selects, whose package a call names exactly.
+        let latest = compose::version::select(&version, &available)
+            .ok()
+            .and_then(|selected| published.into_iter().find(|e| e.version == selected))
+            .unwrap_or(latest);
 
         let provider = latest
             .tf_required_providers
@@ -471,12 +522,18 @@ impl Tool for AddModuleCall {
                     .map(|p| p.name.clone())
             });
 
-        let source = compose::module_source(draft.config(), &track, module, provider.as_deref());
+        let (source, call_version) = call_source(
+            draft.config(),
+            &track,
+            &latest,
+            provider.as_deref(),
+            &version,
+        );
         let file = draft.placement_for("module");
         let new_module = compose::NewModule {
             name: label.to_string(),
             source: source.clone(),
-            version: Some(version.clone()),
+            version: call_version,
             inputs: vec![],
         };
         draft.edit_file(&file, |current| compose::add_module(current, &new_module))?;
@@ -656,7 +713,13 @@ impl Tool for AddModuleFor {
                     .first()
                     .map(|p| p.name.clone())
             });
-        let source = compose::module_source(draft.config(), &track, &chosen, provider.as_deref());
+        let (source, call_version) = call_source(
+            draft.config(),
+            &track,
+            &entry,
+            provider.as_deref(),
+            &entry.version,
+        );
 
         let file = draft.placement_for("module");
         draft.edit_file(&file, |current| {
@@ -665,7 +728,7 @@ impl Tool for AddModuleFor {
                 &compose::NewModule {
                     name: label.clone(),
                     source: source.clone(),
-                    version: Some(entry.version.clone()),
+                    version: call_version.clone(),
                     inputs: vec![],
                 },
             )

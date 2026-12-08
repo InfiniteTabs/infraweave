@@ -54,8 +54,8 @@ pub use mirror::{
 pub use module::{
     deserialize_module_manifest, get_module_identifier, CachedModule, CachedPackage, Metadata,
     ModuleDiffAddition, ModuleDiffChange, ModuleDiffRemoval, ModuleExample, ModuleManifest,
-    ModuleResp, ModuleSpec, ModuleStackData, ModuleVersionDiff, Provider, StackModule,
-    TfLockProvider, TfRequiredProvider, TfValidation,
+    ModulePackage, ModuleResp, ModuleSpec, ModuleStackData, ModuleVersionDiff, Provider,
+    StackModule, TfLockProvider, TfRequiredProvider, TfValidation,
 };
 pub use notification::NotificationData;
 pub use oci::{

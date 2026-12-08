@@ -810,3 +810,47 @@ async fn a_converted_stack_keeps_its_stack_manifest() {
         "a stack takes its providers from its modules: {manifest}"
     );
 }
+
+#[tokio::test]
+async fn a_module_published_to_an_oci_registry_is_called_by_its_package() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("binds");
+    let addr = listener.local_addr().expect("has an address");
+    let source = "oci://ghcr.io/acme/modules/s3bucket?tag=1.0.0-dev";
+    let bucket = env_defs::ModuleResp {
+        track: "dev".to_string(),
+        version: "1.0.0-dev".to_string(),
+        module: "s3bucket".to_string(),
+        module_name: "S3Bucket".to_string(),
+        module_type: "module".to_string(),
+        tf_variables: vec![env_defs::TfVariable {
+            name: "bucket_name".to_string(),
+            _type: json!("string"),
+            default: None,
+            description: String::new(),
+            nullable: false,
+            sensitive: false,
+        }],
+        package: Some(env_defs::ModulePackage {
+            source: source.to_string(),
+            digest: format!("sha256:{}", "a".repeat(64)),
+        }),
+        ..Default::default()
+    };
+    let endpoint = serve(listener, addr, vec![bucket]);
+    let draft = Draft::new(
+        vec![DraftFile::new("main.tf", "")],
+        ComposeConfig::with_registry_hosts(["registry.test"]),
+    );
+    let ctx = ToolContext::new(ApiClient::new(&endpoint, "test-token").expect("client"))
+        .with_draft(draft.clone())
+        .with_track("dev");
+
+    let added = call(&ctx, "add_module_for", json!({ "module": "s3bucket" })).await;
+    let main = draft.file("main.tf").expect("main.tf");
+    assert!(main.contains(&format!("source = \"{source}\"")), "{main}");
+    assert!(!main.contains("version"), "the tag is the version: {main}");
+
+    // Resolved like any published module, so its inputs are wired.
+    assert!(main.contains("bucket_name = var.bucket_name"), "{main}");
+    assert!(added.contains("No problems"), "{added}");
+}
