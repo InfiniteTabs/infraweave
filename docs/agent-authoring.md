@@ -139,27 +139,30 @@ agent are three views of one set of files rather than three copies of them.
 
 ## Making it publishable
 
-A directory becomes something InfraWeave can publish when it has a manifest, and
-which manifest is not a choice:
-
-- **`stack.yaml`** (`kind: Stack`) when it calls published modules. Publishing
-  resolves those calls and vendors their code, so the runner needs no network.
-- **`module.yaml`** (`kind: Module`) when it is plain OpenTofu with its own
-  providers.
+A directory becomes something InfraWeave can publish when it has a manifest. What
+the agent builds is a **module**, with a `module.yaml` (`kind: Module`), whatever
+it calls: published modules, `oci://` packages, git, archives or registry
+modules. Publishing resolves every call with your credentials, records what each
+resolved to and keeps a copy, so deploying it needs no access to any of those
+sources; see [Modules that call other modules](oci-modules.md).
 
 Ask for it in the same breath as the rest — *"and make it publishable"* — and the
-agent calls `write_module_manifest`, which decides the kind from what the module
-calls, names it after the folder, and checks it with **the same rules
-`infraweave stack publish` uses**: they are one implementation, so the editor,
-the agent and publishing cannot disagree. A composition described as a module is
-an error, and so is having both files: stack publishing reads every other YAML
-file in the directory as a deployment claim.
+agent calls `write_module_manifest`, which names it after the folder, lists the
+providers of the published modules it calls, and checks it with **the same rules
+publishing uses**: they are one implementation, so the editor, the agent and
+publishing cannot disagree.
 
 Then publish it:
 
 ```sh
-infraweave stack publish dev . --version 0.1.0-dev
+infraweave module publish dev . --version 0.1.0-dev
 ```
+
+`stack.yaml` (`kind: Stack`) is for stacks: those written as claims, below, and
+the OpenTofu stacks converting them gives. A directory that has one keeps it —
+`write_module_manifest` fills it in rather than making it a module — and is
+published with `infraweave stack publish`. Having both files is an error: stack
+publishing reads every other YAML file in the directory as a deployment claim.
 
 ## Stacks written as claims
 
@@ -169,9 +172,11 @@ A stack can also be written as YAML: one deployment claim per module beside
 move. The builder opens a directory the way it is written — any claim file makes
 it a claims stack, which is how publishing decides — and the toolbar says which.
 
-A new stack is asked which way to write it: **OpenTofu**, recommended and what
-closing the question means, or **YAML claims**. A stack started as claims begins
-with only `stack.yaml`, and the first module added becomes its first claim.
+Something new is asked what it will be: **a module, in OpenTofu**, recommended
+and what closing the question means, or **a stack, in YAML claims**. A stack
+started as claims begins with only `stack.yaml`, and the first module added
+becomes its first claim. A new stack is not written in OpenTofu: an OpenTofu
+stack is what converting a claims stack gives.
 
 The canvas works the same on both. A change to a claims stack is made to the
 claims read as OpenTofu and written back as claims, touching only the files whose
@@ -185,7 +190,7 @@ with a module's inputs under its name — whichever way the stack is written, so
 example copied from the catalog deploys as it is.
 
 `locals`, `stackVariableDefinitions` and `dependencies` in `stack.yaml` are for
-stacks written as claims. In a stack written in OpenTofu they are an error —
+stacks written as claims. In a stack converted to OpenTofu they are an error —
 publishing would otherwise ignore them without a word — and the message gives the
 OpenTofu to write instead: a `locals` block, `variable "stack__<name>"`, or
 `depends_on` on the module.
@@ -215,6 +220,23 @@ converted stack as a new version and deployments move to it when they bump
 `stackVersion`; the previous, claims-published version stays deployable. In the
 builder, a value a deployment can override says so on its field.
 
+Converting gives the same stack, not a module: the same name, the same module
+labels, so the same resource addresses, and the same interface. A module could
+not be that: it cannot share the stack's name, it wraps everything one level
+deeper, and it takes flat inputs.
+
+Publishing a stack compares it with the newest version on its track, in what its
+deployments see: inputs, outputs, the modules it calls under each label, the
+providers it locks, cpu and memory. It says either
+
+```text
+site 1.2.4 is identical to 1.2.3, the newest on stable: the same inputs, outputs, modules and providers.
+```
+
+or lists each difference as a warning. A converted stack should be identical
+apart from what you changed on purpose. Nothing is refused: a new version is
+allowed to change.
+
 The root module keeps doing what it did with those inputs, too, so upgrading a
 deployment to the converted version should plan no changes to its resources:
 
@@ -226,7 +248,8 @@ deployment to the converted version should plan no changes to its resources:
 - platform values (`INFRAWEAVE_…`) reach modules exactly as they did.
 
 What any republish changes, converted or not: provider versions are locked afresh
-when publishing. Plan one deployment on the new version before upgrading the rest.
+when publishing, and the comparison lists a provider that moved. Plan one
+deployment on the new version before upgrading the rest.
 
 A test runs the claims publisher's own code and the OpenTofu path over the same
 stack and fails if the interfaces they publish differ.

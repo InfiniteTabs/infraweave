@@ -463,6 +463,32 @@ pub fn to_resolved_module(module: &ModuleResp) -> ResolvedModule {
     }
 }
 
+/// Includes what the OCI packages call, so the record is the whole lock.
+pub(crate) fn stack_data_of(calls: &BTreeMap<String, ResolvedCall>) -> ModuleStackData {
+    ModuleStackData {
+        modules: calls
+            .iter()
+            .flat_map(|(label, call)| {
+                let top = StackModule {
+                    module: call.module.module.clone(),
+                    version: call.module.version.clone(),
+                    track: call.module.track.clone(),
+                    s3_key: call.module.s3_key.clone(),
+                    source: call.oci.as_ref().map(|oci| oci.source.raw.clone()),
+                    digest: call.module.digest.clone(),
+                    path: Some(label.clone()),
+                };
+                let nested = call
+                    .oci
+                    .iter()
+                    .flat_map(|oci| &oci.plan.calls)
+                    .map(|entry| entry.recorded());
+                std::iter::once(top).chain(nested)
+            })
+            .collect(),
+    }
+}
+
 pub struct ComposedStack {
     pub parsed: ParsedStack,
     pub composition: Composition,
@@ -715,29 +741,6 @@ pub async fn publish_stack_hcl(
         .clone()
         .unwrap_or_else(get_default_memory);
 
-    let stack_modules: Vec<StackModule> = composed
-        .calls
-        .iter()
-        .flat_map(|(label, call)| {
-            let top = StackModule {
-                module: call.module.module.clone(),
-                version: call.module.version.clone(),
-                track: call.module.track.clone(),
-                s3_key: call.module.s3_key.clone(),
-                source: call.oci.as_ref().map(|oci| oci.source.raw.clone()),
-                digest: call.module.digest.clone(),
-                path: Some(label.clone()),
-            };
-            // What the packages call, so the record is the whole lock.
-            let nested = call
-                .oci
-                .iter()
-                .flat_map(|oci| &oci.plan.calls)
-                .map(|entry| entry.recorded());
-            std::iter::once(top).chain(nested)
-        })
-        .collect();
-
     let module = ModuleResp {
         track: track.to_string(),
         track_version: format!(
@@ -785,9 +788,7 @@ pub async fn publish_stack_hcl(
         zip_dir: None,
         module_cache,
         bundled_modules: Vec::new(),
-        stack_data: Some(ModuleStackData {
-            modules: stack_modules,
-        }),
+        stack_data: Some(stack_data_of(&composed.calls)),
         version_diff: None,
         cpu,
         memory,
@@ -1831,6 +1832,47 @@ spec:
             root.contains("\"${var.stack__environment}-site\""),
             "{root}"
         );
+
+        let stack = |version: &str,
+                     tf_variables: Vec<TfVariable>,
+                     tf_outputs: Vec<TfOutput>,
+                     stack_data: ModuleStackData| ModuleResp {
+            module: "site".to_string(),
+            track: "dev".to_string(),
+            version: version.to_string(),
+            tf_variables,
+            tf_outputs,
+            stack_data: Some(stack_data),
+            ..Default::default()
+        };
+        let claims = stack(
+            "1.2.3-dev",
+            expected_variables,
+            expected_outputs,
+            crate::logic::api_stack::claims_stack_data(&claim_modules),
+        );
+        let calls = BTreeMap::from([
+            ("bucket".to_string(), resolved_call(&bucket)),
+            ("role".to_string(), resolved_call(&role)),
+        ]);
+        let converted = stack(
+            "1.2.4-dev",
+            actual_variables,
+            actual_outputs,
+            stack_data_of(&calls),
+        );
+        assert_eq!(
+            crate::logic::stack_compare::stack_differences(&claims, &converted),
+            Vec::<String>::new()
+        );
+    }
+
+    fn resolved_call(module: &ModuleResp) -> ResolvedCall {
+        ResolvedCall {
+            resolved: to_resolved_module(module),
+            module: module.clone(),
+            oci: None,
+        }
     }
 
     #[test]

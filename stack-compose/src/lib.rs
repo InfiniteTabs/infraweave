@@ -41,8 +41,8 @@ pub use interface::{
     ExposedInput, GeneratedInterface, ReturnedOutput, StackInterface, INTERFACE_FIELD,
 };
 pub use manifest::{
-    check_stack_example, claims_only_sections, is_manifest, required_kind, scaffold_manifest,
-    validate_manifest, validate_manifest_as, ManifestKind, MODULE_MANIFEST, STACK_MANIFEST,
+    check_stack_example, claims_only_sections, is_manifest, scaffold_manifest, validate_manifest,
+    validate_manifest_as, ManifestKind, MODULE_MANIFEST, STACK_MANIFEST,
 };
 pub use organize::{conventional_file, organize};
 pub use parse::{

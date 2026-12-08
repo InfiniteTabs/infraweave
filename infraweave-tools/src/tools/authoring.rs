@@ -1390,8 +1390,8 @@ impl Tool for WriteModuleFile {
             .collect();
         if compose::is_manifest(file) {
             return Err(anyhow!(
-                "`{file}` is the manifest, not OpenTofu: use `write_module_manifest`, which picks \
-                 module.yaml or stack.yaml from what the module contains and validates it"
+                "`{file}` is the manifest, not OpenTofu: use `write_module_manifest`, which writes \
+                 module.yaml (or keeps a stack's stack.yaml) and validates it"
             ));
         }
         candidate.push(DraftFile::new(file, contents));
@@ -1542,14 +1542,16 @@ impl Tool for WriteModuleManifest {
         ToolDef {
             name: "write_module_manifest",
             description: "Write the manifest that makes the module being built publishable: \
-                stack.yaml when it calls published modules, module.yaml when it is plain \
-                OpenTofu — decided from what the module contains, not by the caller. Give a \
+                module.yaml, whatever it calls — published modules, OCI packages, git or \
+                registry modules — or, for a stack written as claims or converted from them, \
+                the stack.yaml it already has. Give a \
                 description of what it provides and a reference to where it is maintained; \
                 optionally a version (its prerelease picks the track, e.g. '0.1.0-dev'), \
-                examples (each a name, a description and variables: for a stack, written the way a deployment claim sets them — camelCase, with a module call's inputs under the call when the stack keeps its claims' interface; for a plain module, snake_case like its variables; e.g. \
-                {\"subdomain\": \"blog\"}) and, for a plain module only, providers. Values \
-                already in the manifest are kept unless given. A manifest of the wrong kind is \
-                replaced. Checked with the rules publishing uses.",
+                examples (each a name, a description and variables: for a stack, written the way a deployment claim sets them — camelCase, with a module call's inputs under the call when the stack keeps its claims' interface; for a module, snake_case like its variables; e.g. \
+                {\"subdomain\": \"blog\"}) and, for a module, providers; left out, they are those \
+                of the published modules it calls. Values \
+                already in the manifest are kept unless given. Checked with the rules publishing \
+                uses.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1564,12 +1566,12 @@ impl Tool for WriteModuleManifest {
                             "properties": {
                                 "name": { "type": "string" },
                                 "description": { "type": "string" },
-                                "variables": { "type": "object", "description": "For a stack, as a deployment claim sets them: camelCase, e.g. {\"subdomain\": \"blog\", \"site\": {\"forceDestroy\": true}}. For a plain module, snake_case. Every required input must be set." }
+                                "variables": { "type": "object", "description": "For a stack, as a deployment claim sets them: camelCase, e.g. {\"subdomain\": \"blog\", \"site\": {\"forceDestroy\": true}}. For a module, snake_case. Every required input must be set." }
                             },
                             "required": ["name", "description", "variables"]
                         }
                     },
-                    "providers": { "type": "array", "items": { "type": "string" }, "description": "Plain modules only: provider names, e.g. [\"aws-5\"]. A stack takes its providers from its modules." }
+                    "providers": { "type": "array", "items": { "type": "string" }, "description": "Modules only: provider names, e.g. [\"aws-5\"]. Left out, those of the published modules it calls. A stack takes its providers from its modules." }
                 }
             }),
         }
@@ -1586,7 +1588,12 @@ impl Tool for WriteModuleManifest {
                      {error}"
                 )
             })?;
-        let kind = compose::required_kind(&parsed);
+        // A stack (claims, or converted from them) keeps its stack.yaml; anything else is a module.
+        let kind = if draft.file(compose::STACK_MANIFEST).is_some() {
+            compose::ManifestKind::Stack
+        } else {
+            compose::ManifestKind::Module
+        };
         let other = match kind {
             compose::ManifestKind::Module => compose::STACK_MANIFEST,
             compose::ManifestKind::Stack => compose::MODULE_MANIFEST,
@@ -1663,8 +1670,28 @@ impl Tool for WriteModuleManifest {
                         })
                         .collect();
                     spec.insert(key("providers"), Yaml::Sequence(listed));
-                } else if !spec.contains_key(key("providers")) {
-                    spec.insert(key("providers"), Yaml::Sequence(Vec::new()));
+                } else if spec
+                    .get(key("providers"))
+                    .and_then(Yaml::as_sequence)
+                    .is_none_or(|listed| listed.is_empty())
+                {
+                    // A module configures the providers of the published modules it calls.
+                    let catalog = fetch_catalog(ctx, &parsed).await.unwrap_or_default();
+                    let mut names: Vec<String> = resolve(&parsed, &catalog)
+                        .values()
+                        .flat_map(|module| module.providers.clone())
+                        .collect();
+                    names.sort();
+                    names.dedup();
+                    let listed = names
+                        .into_iter()
+                        .map(|name| {
+                            let mut entry = Mapping::new();
+                            entry.insert(key("name"), key(&name));
+                            Yaml::Mapping(entry)
+                        })
+                        .collect();
+                    spec.insert(key("providers"), Yaml::Sequence(listed));
                 }
             }
             // A stack takes its providers from the modules it calls.
@@ -1680,13 +1707,12 @@ impl Tool for WriteModuleManifest {
 
         let mut headline = match kind {
             compose::ManifestKind::Stack => format!(
-                "Wrote `{}`: this calls published modules, so it publishes as a stack \
-                 (`infraweave stack publish`).",
+                "Wrote `{}`: this is a stack, and stays one (`infraweave stack publish`).",
                 kind.file()
             ),
             compose::ManifestKind::Module => format!(
-                "Wrote `{}`: this is plain OpenTofu, so it publishes as a module \
-                 (`infraweave module publish`).",
+                "Wrote `{}`: this publishes as a module (`infraweave module publish`); every \
+                 module it calls is resolved and recorded when it is published.",
                 kind.file()
             ),
         };

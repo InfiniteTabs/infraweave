@@ -1,23 +1,6 @@
-//! The manifest that makes a directory of OpenTofu an InfraWeave package.
-//!
-//! A directory is published as one of two things, and which one is not a matter
-//! of taste:
-//!
-//! * a **module** (`module.yaml`, `kind: Module`) is plain OpenTofu with its own
-//!   providers. Publishing it zips the directory as it is.
-//! * a **stack** (`stack.yaml`, `kind: Stack`) calls published modules.
-//!   Publishing it resolves those calls against the catalog and vendors their
-//!   code, so the runner needs no network at `init`.
-//!
-//! So a directory with `module "site" { source = "…/module/s3bucket/aws" }` in
-//! it is a stack, whatever it is called: published as a module, nothing would
-//! resolve or vendor that call. [`required_kind`] answers the question from the
-//! parse rather than asking.
-//!
-//! The rules here are the ones publishing enforces, and publishing calls them —
-//! so the editor, the agent and `infraweave stack publish` cannot disagree
-//! about whether a manifest is valid. The messages are kept word for word as
-//! publishing has always printed them.
+//! The manifest that makes a directory an InfraWeave package: `module.yaml` for OpenTofu, or
+//! `stack.yaml` for a claims stack or its OpenTofu conversion. Publishing calls these same rules,
+//! and its messages are kept word for word.
 
 use std::collections::BTreeSet;
 
@@ -68,17 +51,11 @@ pub fn is_manifest(name: &str) -> bool {
     name == MODULE_MANIFEST || name == STACK_MANIFEST
 }
 
-/// New OpenTofu is always a module, whatever it calls.
-pub fn required_kind(parsed: &ParsedStack) -> ManifestKind {
-    if parsed
+fn calls_the_catalog(parsed: &ParsedStack) -> bool {
+    parsed
         .module_calls
         .iter()
         .any(|call| call.infraweave_source().is_some())
-    {
-        ManifestKind::Stack
-    } else {
-        ManifestKind::Module
-    }
 }
 
 // --- The rules publishing enforces --------------------------------------------
@@ -396,19 +373,21 @@ pub fn validate_manifest_as(
 ) -> Vec<Diagnostic> {
     let module = files.iter().find(|file| file.name == MODULE_MANIFEST);
     let stack = files.iter().find(|file| file.name == STACK_MANIFEST);
-    let needed = parsed.map(required_kind);
+    let claims_mode = mode == crate::claims::AuthoringMode::Claims;
     let mut found = Vec::new();
 
     let (kind, file) = match (module, stack) {
         (None, None) => {
-            let message = match needed {
-                Some(kind) => format!(
-                    "Not publishable yet: this is a {} and has no {}.",
-                    kind.kind().to_lowercase(),
-                    kind.file()
-                ),
-                None => "Not publishable yet: there is no module.yaml or stack.yaml.".to_string(),
+            let needed = if claims_mode {
+                ManifestKind::Stack
+            } else {
+                ManifestKind::Module
             };
+            let message = format!(
+                "Not publishable yet: this is a {} and has no {}.",
+                needed.kind().to_lowercase(),
+                needed.file()
+            );
             found.push(Diagnostic::new(
                 Severity::Warning,
                 "manifest-missing",
@@ -437,21 +416,15 @@ pub fn validate_manifest_as(
         diagnostic
     };
 
-    match (needed, kind) {
-        (Some(ManifestKind::Stack), ManifestKind::Module) => found.push(at(Diagnostic::new(
-            Severity::Error,
-            "manifest-wrong-kind",
-            "This calls published modules, so it publishes as a stack: as a module, nothing \
-             would resolve or vendor those calls. Use stack.yaml, with kind: Stack and \
-             spec.stackName.",
-        ))),
-        (Some(ManifestKind::Module), ManifestKind::Stack) => found.push(at(Diagnostic::new(
+    // An OpenTofu stack is a claims conversion, so it calls the modules its claims did.
+    if kind == ManifestKind::Stack && !claims_mode && parsed.is_some_and(|p| !calls_the_catalog(p))
+    {
+        found.push(at(Diagnostic::new(
             Severity::Warning,
             "manifest-wrong-kind",
             "Nothing here calls a published module, so this is a module rather than a stack. \
              Use module.yaml, with kind: Module, spec.moduleName and its providers.",
-        ))),
-        _ => {}
+        )));
     }
 
     let document: Document = match serde_yaml::from_str(&file.contents) {
@@ -687,16 +660,9 @@ pub fn example_variables(parsed: &ParsedStack) -> Vec<ExampleVariable> {
         .collect()
 }
 
-/// A starting manifest for a directory that has none.
-///
-/// The kind comes from the parse — a stack when there is nothing to parse yet,
-/// because that is what the builder makes. The names come from `name_hint`
-/// (usually the directory), shaped to satisfy the rules above: `test-module`
-/// becomes `testmodule` / `TestModule`. What only a person can write is left
-/// empty, and the diagnostics say so; a manifest that validates by inventing a
-/// description or a reference would be worse than one that asks.
-pub fn scaffold_manifest(parsed: Option<&ParsedStack>, name_hint: &str) -> SourceFile {
-    let kind = parsed.map_or(ManifestKind::Stack, required_kind);
+/// Names come from `name_hint` (`test-module` gives `testmodule` / `TestModule`). The description
+/// and reference are left empty for a person to write, rather than invented.
+pub fn scaffold_manifest(kind: ManifestKind, name_hint: &str, providers: &[String]) -> SourceFile {
     let display = display_name(kind, name_hint);
     let name = display.to_lowercase();
 
@@ -709,7 +675,17 @@ pub fn scaffold_manifest(parsed: Option<&ParsedStack>, name_hint: &str) -> Sourc
         kind.display_field(),
     );
     if kind == ManifestKind::Module {
-        yaml.push_str("  providers: []\n");
+        let mut listed: Vec<&String> = providers.iter().collect();
+        listed.sort();
+        listed.dedup();
+        if listed.is_empty() {
+            yaml.push_str("  providers: []\n");
+        } else {
+            yaml.push_str("  providers:\n");
+            for provider in listed {
+                yaml.push_str(&format!("    - name: {provider}\n"));
+            }
+        }
     }
     SourceFile::new(kind.file(), yaml)
 }
@@ -788,12 +764,6 @@ resource "aws_s3_bucket" "b" {
     }
 
     #[test]
-    fn calling_a_published_module_makes_it_a_stack() {
-        assert_eq!(required_kind(&parsed(COMPOSITION)), ManifestKind::Stack);
-        assert_eq!(required_kind(&parsed(PLAIN)), ManifestKind::Module);
-    }
-
-    #[test]
     fn the_messages_are_the_ones_publishing_has_always_printed() {
         assert_eq!(
             check_metadata_name(ManifestKind::Module, "Bad"),
@@ -849,23 +819,33 @@ resource "aws_s3_bucket" "b" {
         assert_eq!(codes(&found), vec!["manifest-missing"]);
         assert_eq!(found[0].severity, Severity::Warning);
         assert!(
-            found[0].message.contains("stack.yaml"),
+            found[0].message.contains("module.yaml"),
             "{}",
             found[0].message
         );
     }
 
     #[test]
-    fn a_composition_described_as_a_module_is_an_error() {
+    fn a_composition_is_a_module() {
         let module = SourceFile::new(
             MODULE_MANIFEST,
             "apiVersion: infraweave.io/v1\nkind: Module\nmetadata:\n  name: staticsite\n\
              spec:\n  moduleName: StaticSite\n  version: 0.1.0\n  description: d\n  \
              reference: r\n  providers:\n    - name: aws-5\n",
         );
-        let found = validate_manifest(&[module], Some(&parsed(COMPOSITION)));
+        let found = validate_manifest(
+            &[SourceFile::new("main.tf", COMPOSITION), module],
+            Some(&parsed(COMPOSITION)),
+        );
+        assert_eq!(codes(&found), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_stack_in_opentofu_that_calls_nothing_published_is_a_module() {
+        let files = [SourceFile::new("main.tf", PLAIN), stack_yaml("")];
+        let found = validate_manifest(&files, Some(&parsed(PLAIN)));
         assert_eq!(codes(&found), vec!["manifest-wrong-kind"]);
-        assert_eq!(found[0].severity, Severity::Error);
+        assert_eq!(found[0].severity, Severity::Warning);
     }
 
     #[test]
@@ -1068,17 +1048,40 @@ resource "aws_s3_bucket" "b" {
     #[test]
     fn the_scaffold_is_the_right_kind_and_asks_only_for_what_a_person_must_write() {
         let parsed = parsed(COMPOSITION);
-        let scaffold = scaffold_manifest(Some(&parsed), "test-module");
-        assert_eq!(scaffold.name, STACK_MANIFEST);
+        let unknown = scaffold_manifest(ManifestKind::Module, "test-module", &[]);
+        assert!(codes(&validate_manifest(&[unknown], Some(&parsed)))
+            .contains(&"manifest-providers-missing"));
+
+        let scaffold = scaffold_manifest(
+            ManifestKind::Module,
+            "test-module",
+            &["aws-6".to_string(), "aws-6".to_string()],
+        );
+        assert_eq!(scaffold.name, MODULE_MANIFEST);
+        assert!(
+            scaffold
+                .contents
+                .contains("  providers:\n    - name: aws-6\n"),
+            "{}",
+            scaffold.contents
+        );
         assert!(
             scaffold.contents.contains("name: testmodule"),
             "{}",
             scaffold.contents
         );
         assert!(
-            scaffold.contents.contains("stackName: TestModule"),
+            scaffold.contents.contains("moduleName: TestModule"),
             "{}",
             scaffold.contents
+        );
+        // A claims stack lists no providers of its own.
+        let claims = scaffold_manifest(ManifestKind::Stack, "site", &["aws-6".to_string()]);
+        assert_eq!(claims.name, STACK_MANIFEST);
+        assert!(
+            !claims.contents.contains("providers"),
+            "{}",
+            claims.contents
         );
 
         let found = validate_manifest(&[scaffold], Some(&parsed));

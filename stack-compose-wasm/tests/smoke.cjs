@@ -1055,33 +1055,16 @@ console.log("stack-compose-wasm connection targets: all assertions passed");
   assert.deepEqual(missing.map((d) => d.code), ["manifest-missing"]);
   assert.equal(missing[0].severity, "warning");
 
-  // A composition is a stack, named from the hint in a shape the rules accept.
-  const scaffold = scaffoldManifest(composition, config, "static-site");
-  assert.equal(scaffold.name, "stack.yaml");
-  assert.ok(scaffold.contents.includes("stackName: StaticSite"), scaffold.contents);
+  // A composition is a module, named from the hint in a shape the rules
+  // accept, configuring the providers of the modules it calls.
+  const scaffold = scaffoldManifest(composition, "static-site", undefined, ["aws-5"]);
+  assert.equal(scaffold.name, "module.yaml");
+  assert.ok(scaffold.contents.includes("moduleName: StaticSite"), scaffold.contents);
+  assert.ok(scaffold.contents.includes("    - name: aws-5\n"), scaffold.contents);
   const scaffolded = validateManifest([...composition, scaffold], config);
   assert.ok(
     scaffolded.every((d) => d.severity === "warning"),
     "a scaffold asks for a description, but has no errors: " + JSON.stringify(scaffolded),
-  );
-
-  // Describing a composition as a module is refused, as publishing would.
-  const wrongKind = validateManifest(
-    [
-      ...composition,
-      {
-        name: "module.yaml",
-        contents:
-          "apiVersion: infraweave.io/v1\nkind: Module\nmetadata:\n  name: staticsite\nspec:\n" +
-          "  moduleName: StaticSite\n  version: 1.0.0\n  description: d\n  reference: r\n" +
-          "  providers:\n    - name: aws-5\n",
-      },
-    ],
-    config,
-  );
-  assert.ok(
-    wrongKind.some((d) => d.code === "manifest-wrong-kind" && d.severity === "error"),
-    JSON.stringify(wrongKind),
   );
 
   console.log("stack-compose-wasm manifest: all assertions passed");
