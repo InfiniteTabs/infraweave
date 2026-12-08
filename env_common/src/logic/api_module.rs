@@ -225,6 +225,8 @@ pub async fn publish_module(
         &calls.packages,
     )
     .await?;
+    env_utils::start_from_checked_in_lock(Path::new(manifest_path), temp_dir)
+        .map_err(|e| anyhow!("Failed to copy the module's lock file: {e}"))?;
     let tf_lock_file_content = run_terraform_provider_lock(&temp_dir).await.unwrap(); // runs docker
 
     tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), tf_lock_file_content)

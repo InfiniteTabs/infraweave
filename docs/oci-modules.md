@@ -97,6 +97,17 @@ A package that includes its own `module.yaml` uses the providers listed there.
 A package that needs providers when neither names any is refused, rather than
 deployed with unconfigured providers.
 
+### Provider versions
+
+Publishing locks the providers with `tofu init`, and every deployment of the
+version uses that lock. Without a lock file, each provider gets the newest
+version its constraints allow on the day you publish. To publish the versions
+you tested, check in the `.terraform.lock.hcl` that `tofu init` wrote beside
+your `module.yaml` or `stack.yaml`. Publishing keeps every version it names
+that the constraints allow, adds the providers it lacks, and drops the ones no
+longer used. A locked version the published providers do not allow, such as
+aws 5.x with `aws-6`, stops the publish.
+
 ## What publishing does
 
 - Every call is followed the way `tofu init` would follow it: through your
