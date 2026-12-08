@@ -179,6 +179,45 @@ mod module_tests {
     }
 
     #[tokio::test]
+    async fn a_provider_from_the_terraform_registry_is_refused() {
+        shared_scaffold(Fixture::Providers, |ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = env::current_dir().expect("Failed to get current directory");
+            let module = tempfile::tempdir().unwrap();
+            for file in ["main.tf", "variables.tf", "outputs.tf", "module.yaml"] {
+                let contents =
+                    std::fs::read_to_string(current_dir.join("modules/s3bucket-dev").join(file))
+                        .unwrap()
+                        .replace("name: s3bucket ", "name: s3bucketterraform ")
+                        .replace("moduleName: S3Bucket ", "moduleName: S3BucketTerraform ")
+                        // A provider no InfraWeave provider passes in, so OpenTofu installs it.
+                        .replace(
+                            "required_providers {",
+                            "required_providers {\n    random = {\n      source = \
+                             \"registry.terraform.io/hashicorp/random\"\n    }",
+                        );
+                std::fs::write(module.path().join(file), contents).unwrap();
+            }
+
+            let error = env_common::publish_module(
+                &handler,
+                module.path().to_str().unwrap(),
+                "dev",
+                Some("0.1.0-dev"),
+                None,
+            )
+            .await
+            .expect_err("refused")
+            .to_string();
+
+            assert!(error.contains("\"hashicorp/random\""), "{error}");
+            let modules = handler.get_all_latest_module("").await.unwrap_or_default();
+            assert!(!modules.iter().any(|m| m.module == "s3bucketterraform"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn test_module_publish_s3bucket_defaults() {
         shared_scaffold(Fixture::Providers, |ctx| async move {
             let handler = ctx.api_handler.clone();

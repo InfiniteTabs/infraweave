@@ -580,6 +580,8 @@ pub(crate) async fn finish_stack_publish(
     module: &ModuleResp,
     zip_base64: &str,
 ) -> Result<(), ModuleError> {
+    env_utils::check_provider_registries(&module.tf_lock_providers)
+        .map_err(ModuleError::ValidationError)?;
     // In HTTP mode the server validates on its side, so skip client-side validation reads.
     if !http_client::is_http_mode_enabled() {
         match compare_latest_version(
