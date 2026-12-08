@@ -73,6 +73,7 @@ use utoipa_swagger_ui::SwaggerUi;
         get_module_version,
         get_module_download_url,
         get_all_versions_for_module,
+        describe_oci_module,
         // Stacks
         get_stacks,
         get_stack_version,
@@ -251,6 +252,7 @@ pub fn create_router() -> Router {
             "/api/v1/modules/versions/{track}/{module}",
             get(get_all_versions_for_module),
         )
+        .route("/api/v1/oci/module", get(describe_oci_module))
         .route(
             "/api/v1/stacks/versions/{track}/{stack}",
             get(get_all_versions_for_stack),
@@ -671,6 +673,11 @@ struct DeploymentHistoryQuery {
     r#type: String, // "plans" or "deleted" (required)
     /// Comma-separated deployment ids to look up, at most 100.
     deployment_ids: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OciModuleQuery {
+    source: String,
 }
 
 #[derive(Deserialize)]
@@ -1698,6 +1705,19 @@ async fn get_all_versions_for_module(
         payload["include_dev000"] = json!(include_dev000);
     }
     handle_result(handlers::get_all_versions_for_module(&payload).await).await
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    get,
+    path = "/api/v1/oci/module",
+    tag = "modules",
+    params(
+        ("source" = String, Query, description = "An oci:// module source, e.g. oci://registry.acme.example/modules/static-site?tag=1.2.0")
+    ),
+    responses((status = 200, description = "The package, described the way the catalog describes a module, in a one-element list"))
+))]
+async fn describe_oci_module(Query(query): Query<OciModuleQuery>) -> impl IntoResponse {
+    handle_result(handlers::describe_oci_module(&json!({ "source": query.source })).await).await
 }
 
 #[cfg_attr(feature = "swagger", utoipa::path(

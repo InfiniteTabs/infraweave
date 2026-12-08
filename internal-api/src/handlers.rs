@@ -225,6 +225,16 @@ pub async fn get_all_versions_for_module(payload: &Value) -> Result<Value> {
         .await
 }
 
+/// Described like a catalog module, with the `source` asked for, so an editor composes a call to
+/// it the same way.
+pub async fn describe_oci_module(payload: &Value) -> Result<Value> {
+    let source = get_param!(payload, "source");
+    let module = env_common::logic::stack_hcl::describe_oci_source(source).await?;
+    let mut entry = serde_json::to_value(&module)?;
+    entry["source"] = json!(source);
+    Ok(json!([entry]))
+}
+
 pub async fn get_all_versions_for_stack(payload: &Value) -> Result<Value> {
     api_common::get_all_versions_for_stack_impl(&Backend, payload, get_all_stack_versions_query)
         .await

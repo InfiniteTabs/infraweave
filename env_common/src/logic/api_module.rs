@@ -295,7 +295,7 @@ pub fn check_module_calls(files: &[(String, String)]) -> Result<Vec<String>, Mod
                      deployed. Publish it as a stack (stack.yaml) instead, which vendors the \
                      modules it calls."
                 )),
-                Ok(ModuleSource::Foreign(_)) => warnings.push(format!(
+                Ok(ModuleSource::Foreign(_) | ModuleSource::Oci(_)) => warnings.push(format!(
                     "module \"{name}\" in {path} calls \"{source}\", which every deployment \
                      downloads again during tofu init. Copy it into the module and call it by a \
                      relative path to publish exactly this code."

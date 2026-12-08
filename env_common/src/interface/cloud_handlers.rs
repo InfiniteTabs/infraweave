@@ -6,8 +6,8 @@ use env_aws_direct::AwsCloudProvider as AwsDirectCloudProvider;
 use env_azure::AzureCloudProvider;
 use env_defs::{
     CloudProvider, CloudProviderCommon, Dependent, DeploymentResp, EventData,
-    GenericFunctionResponse, InfraChangeRecord, JobStatus, LogData, ModuleResp, NotificationData,
-    PolicyResp, ProjectData, ProviderResp,
+    GenericFunctionResponse, InfraChangeRecord, JobStatus, LogData, MirrorRecord, ModuleResp,
+    NotificationData, PolicyResp, ProjectData, ProviderResp,
 };
 use serde_json::Value;
 
@@ -333,6 +333,9 @@ impl CloudProvider for GenericCloudHandler {
         version: &str,
     ) -> Result<Option<ModuleResp>, anyhow::Error> {
         self.provider.get_stack_version(stack, track, version).await
+    }
+    async fn get_mirror_record(&self, digest: &str) -> Result<Option<MirrorRecord>, anyhow::Error> {
+        self.provider.get_mirror_record(digest).await
     }
     // Deployment
     async fn get_all_deployments(

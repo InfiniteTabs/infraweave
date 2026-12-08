@@ -27,6 +27,12 @@ pub struct CatalogEntry {
     pub tf_extra_environment_variables: Vec<String>,
     #[serde(default)]
     pub manifest: CatalogManifest,
+    /// The `oci://` address, when the entry came from an OCI registry rather than the catalog.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// `sha256:<hex>`; for an OCI package, of the manifest it was read from.
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -128,6 +134,7 @@ impl CatalogEntry {
 
     pub fn to_resolved(&self) -> ResolvedModule {
         ResolvedModule {
+            vendor_path: None,
             kind: if self.module_type == "stack" {
                 ModuleKind::Stack
             } else {

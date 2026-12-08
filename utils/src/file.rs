@@ -353,6 +353,29 @@ pub fn read_tf_files_from_zip(zip_data: &[u8]) -> io::Result<Vec<(String, String
     Ok(files)
 }
 
+/// Unlike [`get_file`], matches the exact path: `module.yaml` is not `modules/x/module.yaml`.
+pub fn read_file_from_zip(zip_data: &[u8], path: &str) -> io::Result<Option<String>> {
+    let mut zip = ZipArchive::new(Cursor::new(zip_data)).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Failed to read ZIP archive: {}", e),
+        )
+    })?;
+    let mut file = match zip.by_name(path) {
+        Ok(file) => file,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Failed to access {path} in ZIP: {e}"),
+            ))
+        }
+    };
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    Ok(Some(contents))
+}
+
 pub fn get_terraform_lockfile(zip_data: &[u8]) -> Result<String, anyhow::Error> {
     get_file(zip_data, ".terraform.lock.hcl")
 }

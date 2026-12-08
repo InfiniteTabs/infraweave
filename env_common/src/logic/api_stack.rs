@@ -44,6 +44,7 @@ use crate::{
         api_infra::{get_default_cpu, get_default_memory},
         api_module::{compare_latest_version, upload_module, verify_stored_zip},
         api_provider::upload_provider_cache,
+        oci_mirror::mirror_stack_packages,
         tf_input_resolver::TfInputResolver,
         tf_provider_mgmt::TfProviderMgmt,
         tf_root_module::{module_block, providers, variables},
@@ -442,6 +443,9 @@ pub async fn publish_stack(
                 version: m.version.clone(),
                 track: m.track.clone(),
                 s3_key: m.s3_key.clone(),
+                source: None,
+                digest: m.digest.clone(),
+                path: None,
             })
             .collect(),
     });
@@ -575,6 +579,9 @@ pub(crate) async fn finish_stack_publish(
     }
 
     let all_regions = handler.get_all_regions().await?;
+
+    // Before the stack, so no region stores a stack naming a package it lacks.
+    mirror_stack_packages(handler, module, &all_regions).await?;
 
     let concurrency_limit_env = std::env::var("CONCURRENCY_LIMIT")
         .unwrap_or_else(|_| "".to_string())
@@ -713,6 +720,8 @@ pub async fn server_publish_stack(
             module.module
         )));
     }
+
+    mirror_stack_packages(handler, module, all_regions).await?;
 
     for region in all_regions.iter() {
         let region_handler = handler.copy_with_region(region).await;
