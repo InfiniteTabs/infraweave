@@ -59,3 +59,7 @@ docs/cli-reference.md
 .vscode/
 # Binary files for local docker builds
 binaries/
+
+# wasm-pack output for the web UI bundle
+stack-compose-wasm/pkg/
+stack-compose-wasm/pkg-node/
