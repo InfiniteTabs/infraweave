@@ -2436,9 +2436,12 @@ dependencies = [
  "reqwest 0.12.24",
  "serde_json",
  "serde_yaml",
+ "stack-compose",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
+ "zip",
 ]
 
 [[package]]
