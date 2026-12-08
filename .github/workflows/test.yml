@@ -61,6 +61,30 @@ jobs:
         if: ${{ !cancelled() && steps.check-cargo-lock.outcome == 'success' }}
         run: cargo clippy --locked -p env_azure -q --no-deps --all-targets
 
+  # `stack-compose` is shared with the web UI, which runs it as WebAssembly.
+  # That only holds as long as the crate stays free of I/O, async runtimes and
+  # cloud SDKs — a single transitive dependency can break it, and nothing else
+  # in CI would notice.
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@fcf085fcb4b4b8f63f96906cd713eb52181b5ea4
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
+        with:
+          shared-key: "wasm"
+
+      - name: Build stack-compose for wasm32
+        run: cargo build -p stack-compose --target wasm32-unknown-unknown --locked
+
   build-tests:
     runs-on: ubuntu-latest
     steps:

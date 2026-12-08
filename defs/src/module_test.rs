@@ -228,10 +228,7 @@ mod test_validate_all {
             "#;
             let manifest = parse(yaml);
             // Empty moduleName fails name consistency (metadata "ab" != "".to_lowercase())
-            assert_validation_fails_with(
-                &manifest,
-                "must exactly match lowercase of the moduleName",
-            );
+            assert_validation_fails_with(&manifest, "The moduleName must not be empty.");
         }
     }
 

@@ -19,6 +19,9 @@ tokio = { workspace = true, features = ["full"] }
 thiserror = { workspace = true }
 utoipa = { version = "6", features = ["axum_extras"], optional = true }
 hcl-rs = { workspace = true }
+# The manifest rules, shared with the editor and the agent so none of them can
+# disagree with publishing about what is valid.
+stack-compose = { path = "../stack-compose" }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
