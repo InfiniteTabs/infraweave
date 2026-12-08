@@ -123,6 +123,101 @@ mod module_tests {
     }
 
     #[tokio::test]
+    async fn a_checked_in_lock_picks_the_provider_versions() {
+        shared_scaffold(Fixture::Providers, |ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = env::current_dir().expect("Failed to get current directory");
+            let module = tempfile::tempdir().unwrap();
+            for file in ["main.tf", "variables.tf", "outputs.tf", "module.yaml"] {
+                let contents =
+                    std::fs::read_to_string(current_dir.join("modules/s3bucket-dev").join(file))
+                        .unwrap()
+                        // Its own name, since other tests publish s3bucket to the same backend.
+                        .replace("name: s3bucket ", "name: s3bucketlocked ")
+                        .replace("moduleName: S3Bucket ", "moduleName: S3BucketLocked ");
+                std::fs::write(module.path().join(file), contents).unwrap();
+            }
+            // Older than the newest 5.x, which publishing picks without a lock.
+            std::fs::write(
+                module.path().join(".terraform.lock.hcl"),
+                "provider \"registry.opentofu.org/hashicorp/aws\" {\n  version     = \"5.80.0\"\n  \
+                 constraints = \"~> 5.0\"\n}\n",
+            )
+            .unwrap();
+
+            env_common::publish_module(
+                &handler,
+                module.path().to_str().unwrap(),
+                "dev",
+                Some("0.1.0-dev"),
+                None,
+            )
+            .await
+            .unwrap();
+
+            let published = handler
+                .get_all_latest_module("")
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .find(|m| m.module == "s3bucketlocked")
+                .expect("module s3bucketlocked was not published");
+            let aws: Vec<&str> = published
+                .tf_lock_providers
+                .iter()
+                .filter(|provider| provider.source.ends_with("hashicorp/aws"))
+                .map(|provider| provider.version.as_str())
+                .collect();
+            assert_eq!(aws, vec!["5.80.0"]);
+
+            let zip = download_to_vec_from_modules(&handler, &published.s3_key).await;
+            let lock = get_terraform_lockfile(&zip).unwrap();
+            assert!(lock.contains("version     = \"5.80.0\""), "{lock}");
+            assert!(lock.contains("hashes"), "{lock}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_provider_from_the_terraform_registry_is_refused() {
+        shared_scaffold(Fixture::Providers, |ctx| async move {
+            let handler = ctx.api_handler.clone();
+            let current_dir = env::current_dir().expect("Failed to get current directory");
+            let module = tempfile::tempdir().unwrap();
+            for file in ["main.tf", "variables.tf", "outputs.tf", "module.yaml"] {
+                let contents =
+                    std::fs::read_to_string(current_dir.join("modules/s3bucket-dev").join(file))
+                        .unwrap()
+                        .replace("name: s3bucket ", "name: s3bucketterraform ")
+                        .replace("moduleName: S3Bucket ", "moduleName: S3BucketTerraform ")
+                        // A provider no InfraWeave provider passes in, so OpenTofu installs it.
+                        .replace(
+                            "required_providers {",
+                            "required_providers {\n    random = {\n      source = \
+                             \"registry.terraform.io/hashicorp/random\"\n    }",
+                        );
+                std::fs::write(module.path().join(file), contents).unwrap();
+            }
+
+            let error = env_common::publish_module(
+                &handler,
+                module.path().to_str().unwrap(),
+                "dev",
+                Some("0.1.0-dev"),
+                None,
+            )
+            .await
+            .expect_err("refused")
+            .to_string();
+
+            assert!(error.contains("\"hashicorp/random\""), "{error}");
+            let modules = handler.get_all_latest_module("").await.unwrap_or_default();
+            assert!(!modules.iter().any(|m| m.module == "s3bucketterraform"));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn test_module_publish_s3bucket_defaults() {
         shared_scaffold(Fixture::Providers, |ctx| async move {
             let handler = ctx.api_handler.clone();

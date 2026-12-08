@@ -103,8 +103,44 @@ pub async fn get_provider_url_key(
     Ok((download_url, key))
 }
 
+/// Refuses a provider locked from the public registry InfraWeave does not install from. Providers
+/// are cached from `REGISTRY_API_HOSTNAME` alone, so one locked from the other would be downloaded
+/// from there at every deployment. Other hosts, such as a private registry, are left alone.
+pub fn check_provider_registries(providers: &[TfLockProvider]) -> Result<(), String> {
+    let registry_api_hostname = std::env::var("REGISTRY_API_HOSTNAME")
+        .unwrap_or_else(|_| "registry.opentofu.org".to_string());
+    for provider in providers {
+        let Some((host, name)) = provider.source.split_once('/') else {
+            continue;
+        };
+        if host != registry_api_hostname
+            && matches!(host, "registry.opentofu.org" | "registry.terraform.io")
+        {
+            return Err(format!(
+                "{} {} is locked from {host}, but providers are installed from \
+                 {registry_api_hostname}. Write its source without the host, \"{name}\", in \
+                 required_providers.",
+                provider.source, provider.version
+            ));
+        }
+    }
+    Ok(())
+}
+
 use bollard::Docker;
 use futures_util::stream::StreamExt;
+
+/// Starts `root`'s lock from the one checked in beside the module or stack, if there is one, so
+/// [`run_terraform_provider_lock`] keeps the provider versions it names that the constraints
+/// allow, adds the providers it lacks and drops the ones no longer used.
+pub fn start_from_checked_in_lock(source_dir: &Path, root: &Path) -> std::io::Result<()> {
+    let lock = source_dir.join(".terraform.lock.hcl");
+    if lock.is_file() {
+        std::fs::copy(&lock, root.join(".terraform.lock.hcl"))?;
+        log::info!("Locking providers from {}", lock.display());
+    }
+    Ok(())
+}
 
 pub async fn run_terraform_provider_lock(temp_module_path: &Path) -> Result<String, anyhow::Error> {
     let docker = Docker::connect_with_local_defaults()?;
@@ -349,6 +385,31 @@ mod provider_tests {
     use super::*;
     use env_defs::TfLockProvider;
     use pretty_assertions::assert_eq;
+
+    fn locked(source: &str) -> TfLockProvider {
+        TfLockProvider {
+            source: source.to_string(),
+            version: "5.80.0".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_provider_from_the_terraform_registry_is_refused() {
+        let error = check_provider_registries(&[locked("registry.terraform.io/hashicorp/aws")])
+            .unwrap_err();
+        assert!(error.contains("\"hashicorp/aws\""), "{error}");
+    }
+
+    #[test]
+    fn providers_from_the_opentofu_registry_or_a_private_one_are_kept() {
+        assert_eq!(
+            check_provider_registries(&[
+                locked("registry.opentofu.org/hashicorp/aws"),
+                locked("registry.acme.example/acme/internal"),
+            ]),
+            Ok(())
+        );
+    }
 
     #[tokio::test]
     async fn test_get_provider_url_key_aws_provider_binary() {

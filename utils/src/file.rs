@@ -412,8 +412,10 @@ pub fn read_file_from_zip(zip_data: &[u8], path: &str) -> io::Result<Option<Stri
     Ok(Some(contents))
 }
 
+/// The root module's lock, the only one OpenTofu reads; the module inside may carry its own.
 pub fn get_terraform_lockfile(zip_data: &[u8]) -> Result<String, anyhow::Error> {
-    get_file(zip_data, ".terraform.lock.hcl")
+    read_file_from_zip(zip_data, ".terraform.lock.hcl")?
+        .ok_or_else(|| anyhow::anyhow!("No .terraform.lock.hcl file found"))
 }
 
 pub fn get_terraform_tfvars(zip_data: &[u8]) -> Result<String, anyhow::Error> {
@@ -594,5 +596,18 @@ mod tests {
                 "S3Bucket-0.0.56/modules/policy/main.tf",
             ]
         );
+    }
+
+    #[test]
+    fn the_lock_is_the_root_modules_even_when_the_module_carries_one() {
+        // A directory can list the module before the root's lock, so the zip may too.
+        let zip = zip_of(&[
+            ("S3Bucket-0.0.56/.terraform.lock.hcl", "# the author's"),
+            (".terraform.lock.hcl", "# the root's"),
+        ]);
+        assert_eq!(get_terraform_lockfile(&zip).unwrap(), "# the root's");
+
+        let without = zip_of(&[("S3Bucket-0.0.56/.terraform.lock.hcl", "# the author's")]);
+        assert!(get_terraform_lockfile(&without).is_err());
     }
 }

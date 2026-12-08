@@ -225,6 +225,8 @@ pub async fn publish_module(
         &calls.packages,
     )
     .await?;
+    env_utils::start_from_checked_in_lock(Path::new(manifest_path), temp_dir)
+        .map_err(|e| anyhow!("Failed to copy the module's lock file: {e}"))?;
     let tf_lock_file_content = run_terraform_provider_lock(&temp_dir).await.unwrap(); // runs docker
 
     tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), tf_lock_file_content)
@@ -566,6 +568,8 @@ pub async fn publish_module_from_zip(
 
     let tf_lock_providers: Vec<TfLockProvider> =
         get_providers_from_lockfile(&get_terraform_lockfile(&zip_file).unwrap()).unwrap();
+    env_utils::check_provider_registries(&tf_lock_providers)
+        .map_err(ModuleError::ValidationError)?;
 
     let module = ModuleResp {
         track: track.to_string(),

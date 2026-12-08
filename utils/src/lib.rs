@@ -62,8 +62,9 @@ pub use stack::read_stack_directory;
 pub use string_utils::{to_camel_case, to_snake_case};
 pub use tar::{get_diff_id_from_zip, targz_to_zip_bytes, unpack_targz_to, zip_bytes_to_targz};
 pub use terraform::{
-    get_extra_environment_variables, get_extra_environment_variables_all, get_provider_url_key,
-    plan_get_destructive_changes, run_terraform_provider_lock, store_backend_file,
+    check_provider_registries, get_extra_environment_variables,
+    get_extra_environment_variables_all, get_provider_url_key, plan_get_destructive_changes,
+    run_terraform_provider_lock, start_from_checked_in_lock, store_backend_file,
     store_tf_vars_json, DestructiveChange,
 };
 pub use time::{epoch_to_timestamp, get_epoch, get_timestamp};

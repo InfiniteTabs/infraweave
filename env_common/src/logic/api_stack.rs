@@ -362,6 +362,8 @@ pub async fn publish_stack(
         .await
         .map_err(|e| anyhow!("{e}"))?;
 
+    env_utils::start_from_checked_in_lock(Path::new(manifest_path), temp_dir)
+        .map_err(|e| anyhow!("Failed to copy the stack's lock file: {e}"))?;
     // Create lock-file
     let tf_lock_file_content = run_terraform_provider_lock(temp_dir).await.unwrap(); // runs docker
     tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), &tf_lock_file_content)
@@ -578,6 +580,8 @@ pub(crate) async fn finish_stack_publish(
     module: &ModuleResp,
     zip_base64: &str,
 ) -> Result<(), ModuleError> {
+    env_utils::check_provider_registries(&module.tf_lock_providers)
+        .map_err(ModuleError::ValidationError)?;
     // In HTTP mode the server validates on its side, so skip client-side validation reads.
     if !http_client::is_http_mode_enabled() {
         match compare_latest_version(
