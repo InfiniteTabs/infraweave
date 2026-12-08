@@ -1713,6 +1713,7 @@ mod tests {
                 tf_lock_providers: vec![],
                 tf_extra_environment_variables: vec![],
                 s3_key: "test-module-1.0.0-beta".to_string(),
+                zip_dir: None,
                 module_cache: Vec::new(),
                 bundled_modules: Vec::new(),
                 stack_data: None,

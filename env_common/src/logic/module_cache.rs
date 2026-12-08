@@ -489,6 +489,7 @@ mod tests {
             module: "web".to_string(),
             module_name: "Web".to_string(),
             version: "0.1.0".to_string(),
+            zip_dir: None,
             module_cache: vec![
                 entry(
                     "site",

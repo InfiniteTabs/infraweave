@@ -454,8 +454,43 @@ struct ModulePrecheckArgs {
 
 #[derive(Subcommand)]
 enum ModuleVersionCommands {
-    /// Promote a version of a module to a new track, e.g. add 0.4.7 in dev to 0.4.7 in prod
-    Promote,
+    /// Promote a published version to another track, as it is: 0.4.7-dev becomes 0.4.7 on stable
+    #[command(
+        after_help = r#"Nothing is built or resolved again: the promoted version has the same zip,
+the same providers, and the same modules its calls resolved to, so what deploys
+from the new track is exactly what was tested. The version it becomes must not
+be published yet.
+
+Example:
+```
+$ infraweave module version promote s3bucket 0.4.7-dev stable
+s3bucket 0.4.7-dev is now 0.4.7 on stable
+```"#
+    )]
+    Promote {
+        /// Module name, e.g. s3bucket
+        module: String,
+        /// The published version to promote, e.g. 0.4.7-dev
+        version: String,
+        /// Track to promote it to, e.g. stable, rc, beta
+        to_track: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum StackVersionCommands {
+    /// Promote a published version to another track, as it is: 0.4.7-dev becomes 0.4.7 on stable
+    #[command(
+        after_help = r#"Nothing is built or resolved again; see `infraweave module version promote`."#
+    )]
+    Promote {
+        /// Stack name, e.g. webhost
+        stack: String,
+        /// The published version to promote, e.g. 0.4.7-dev
+        version: String,
+        /// Track to promote it to, e.g. stable, rc, beta
+        to_track: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -508,6 +543,11 @@ v0.0.9     DEPRECATED   2025-10-12 10:20:00
         stack: String,
         /// Track to list from, e.g. dev, beta, stable
         track: String,
+    },
+    /// Configure versions for a stack
+    Version {
+        #[command(subcommand)]
+        command: StackVersionCommands,
     },
     /// Deprecate a specific version of a stack
     Deprecate {
@@ -884,8 +924,15 @@ async fn main() {
             ModuleCommands::Versions { module, track } => {
                 commands::module::handle_versions(&module, &track).await;
             }
-            ModuleCommands::Version { command: _ } => {
-                eprintln!("Module version promote not yet implemented");
+            ModuleCommands::Version {
+                command:
+                    ModuleVersionCommands::Promote {
+                        module,
+                        version,
+                        to_track,
+                    },
+            } => {
+                commands::handle_promote("module", &module, &version, &to_track).await;
             }
             ModuleCommands::Deprecate {
                 module,
@@ -922,6 +969,16 @@ async fn main() {
             }
             StackCommands::Versions { stack, track } => {
                 commands::stack::handle_versions(&stack, &track).await;
+            }
+            StackCommands::Version {
+                command:
+                    StackVersionCommands::Promote {
+                        stack,
+                        version,
+                        to_track,
+                    },
+            } => {
+                commands::handle_promote("stack", &stack, &version, &to_track).await;
             }
             StackCommands::Deprecate {
                 stack,
