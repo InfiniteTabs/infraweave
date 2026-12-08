@@ -256,12 +256,25 @@ enum Commands {
     Mcp {
         #[command(subcommand)]
         command: Option<McpCommands>,
+        /// Directory of `.tf` files to edit, e.g. `--dir .`
+        ///
+        /// With this, the agent also gets the tools that write a module — the
+        /// same ones the builder page uses. Without it, only the read tools are
+        /// served.
+        #[arg(long, value_name = "PATH")]
+        dir: Option<std::path::PathBuf>,
     },
     /// Read the InfraWeave API directly, for tools and scripts
     #[command(about = "Authenticated, read-only access to the InfraWeave API")]
     Api {
         #[command(subcommand)]
         command: ApiCommands,
+    },
+    /// Manage the InfraWeave extension for VS Code
+    #[command(about = "Install the InfraWeave builder into VS Code")]
+    Vscode {
+        #[command(subcommand)]
+        command: VscodeCommands,
     },
     /// Generate markdown documentation (hidden)
     #[command(hide = true)]
@@ -307,6 +320,19 @@ enum ApiCommands {
     Get {
         /// The API path, with or without a leading slash
         path: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum VscodeCommands {
+    /// Install or update the extension shipped with this CLI
+    Install {
+        /// Install this .vsix instead of the one shipped with the CLI
+        #[arg(long, value_name = "PATH")]
+        vsix: Option<std::path::PathBuf>,
+        /// The editor command to install with, e.g. `cursor`
+        #[arg(long, value_name = "COMMAND")]
+        editor: Option<String>,
     },
 }
 
@@ -764,17 +790,20 @@ async fn main() {
         || matches!(cli.command, Commands::Login { .. })
         // Prints JSON that another program parses, and needs no cloud handler.
         || matches!(cli.command, Commands::Api { .. })
-        || matches!(cli.command, Commands::Mcp { command: None })
+        || matches!(cli.command, Commands::Vscode { .. })
+        || matches!(cli.command, Commands::Mcp { command: None, .. })
         || matches!(
             cli.command,
             Commands::Mcp {
-                command: Some(McpCommands::SetupVscode)
+                command: Some(McpCommands::SetupVscode),
+                ..
             }
         )
         || matches!(
             cli.command,
             Commands::Mcp {
-                command: Some(McpCommands::SetupClaude)
+                command: Some(McpCommands::SetupClaude),
+                ..
             }
         );
 
@@ -1111,7 +1140,7 @@ async fn main() {
                 std::process::exit(1);
             }
         }
-        Commands::Mcp { command } => {
+        Commands::Mcp { command, dir } => {
             match command {
                 Some(McpCommands::SetupVscode) => {
                     if let Err(e) = commands::mcp::setup_vscode().await {
@@ -1128,7 +1157,7 @@ async fn main() {
                 None => {
                     // MCP server runs in async context and uses stdio for JSON-RPC
                     // Do NOT initialize project/region as it would log to stderr
-                    if let Err(e) = commands::mcp::run_mcp_server().await {
+                    if let Err(e) = commands::mcp::run_mcp_server(dir).await {
                         eprintln!("MCP server error: {}", e);
                         std::process::exit(1);
                     }
@@ -1138,6 +1167,11 @@ async fn main() {
         Commands::Api { command } => match command {
             ApiCommands::Get { path } => {
                 commands::exit_on_err(commands::api::get(&path).await);
+            }
+        },
+        Commands::Vscode { command } => match command {
+            VscodeCommands::Install { vsix, editor } => {
+                commands::exit_on_err(commands::vscode::install(vsix, editor).await);
             }
         },
         Commands::GenerateDocs => {

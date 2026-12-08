@@ -89,6 +89,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - CLI Reference: cli-reference.md
+  - Building with an agent: agent-authoring.md
   - Python Reference: 
       - Overview: api/index.md
       - Deployment: api/deployment.md

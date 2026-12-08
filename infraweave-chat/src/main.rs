@@ -23,10 +23,12 @@ async fn main() -> Result<()> {
 
     let llm = build_llm().await?;
     let tools = Arc::new(infraweave_tools::registry());
+    let authoring_tools = Arc::new(infraweave_tools::authoring_registry());
 
     let state = handler::AppState {
         llm,
         tools,
+        authoring_tools,
         api_endpoint,
     };
 

@@ -44,3 +44,7 @@ infraweave-mcp = { path = "../infraweave-mcp" }
 [dev-dependencies]
 tempfile = { workspace = true }
 serial_test = "3"
+
+[lints.rust]
+# Set by build.rs when a packaged VS Code extension was found to embed.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(has_vsix)"] }

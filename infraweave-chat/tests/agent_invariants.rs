@@ -330,6 +330,8 @@ fn event_label(event: &AgentEvent) -> String {
         },
         AgentEvent::ToolCall { id, .. } => format!("tool_call:{id}"),
         AgentEvent::ToolResult { id, .. } => format!("tool_result:{id}"),
+        AgentEvent::Mode { .. } => "mode".to_string(),
+        AgentEvent::Draft { revision, .. } => format!("draft:{revision}"),
         AgentEvent::Text { .. } => "text".to_string(),
         AgentEvent::Reasoning { .. } => "reasoning".to_string(),
         AgentEvent::Usage { .. } => "usage".to_string(),

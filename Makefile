@@ -1,4 +1,4 @@
-.PHONY: install uninstall integration-tests wasm-check wasm-ui wasm-smoke build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
+.PHONY: install uninstall integration-tests wasm-check wasm-ui wasm-smoke vscode vscode-install build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
 
 # Where `make install` puts the CLI; PREFIX=/usr/local/bin installs machine-wide.
 PREFIX ?= $(HOME)/.local/bin
@@ -15,6 +15,11 @@ install:
 	@install -m 0755 target/release/cli "$(PREFIX)/infraweave"
 	@echo ""
 	@echo "Installed $$("$(PREFIX)/infraweave" --version) to $(PREFIX)/infraweave"
+	@if [ -f "$(FRONTEND)/vscode/infraweave.vsix" ]; then \
+		echo "The VS Code extension is embedded: run 'infraweave vscode install'."; \
+	else \
+		echo "No VS Code extension is embedded; run 'make vscode' first if you want one."; \
+	fi
 	@found=$$(command -v infraweave 2>/dev/null || true); \
 	if [ -z "$$found" ]; then \
 		echo ""; \
@@ -71,6 +76,22 @@ wasm-smoke:
 	wasm-pack build stack-compose-wasm --target nodejs --out-dir pkg-node --dev
 	node stack-compose-wasm/tests/smoke.cjs
 	node stack-compose-wasm/tests/claims.cjs
+
+# The VS Code extension, built from the frontend repository and embedded in the CLI.
+FRONTEND ?= ../infraweave-frontend
+
+vscode: wasm-ui
+	@echo "Packaging the VS Code extension..."
+	cd $(FRONTEND) && npm run package:vscode
+	@echo "Building the CLI with the extension embedded..."
+	INFRAWEAVE_VSIX=$(abspath $(FRONTEND))/vscode/infraweave.vsix cargo build -p cli --release
+	@echo "Done. Put it on PATH with 'make install', then: infraweave vscode install"
+
+# `install` rebuilds the CLI, so it gets the same INFRAWEAVE_VSIX as `vscode`.
+vscode-install: vscode
+	INFRAWEAVE_VSIX=$(abspath $(FRONTEND))/vscode/infraweave.vsix $(MAKE) install
+	"$(PREFIX)/infraweave" vscode install
+	@echo "Reload the editor window to load the new extension."
 
 integration-tests: aws-integration-tests azure-integration-tests
 
