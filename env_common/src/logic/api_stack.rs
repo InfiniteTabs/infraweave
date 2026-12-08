@@ -630,6 +630,8 @@ pub async fn publish_stack(
     mut stack_module: ModuleResp,
     stack_zip: Vec<u8>,
 ) -> anyhow::Result<(), ModuleError> {
+    env_utils::check_provider_registries(&stack_module.tf_lock_providers)
+        .map_err(ModuleError::ValidationError)?;
     println!(
         "Publishing stack {}",
         stack_module.manifest.metadata.name.clone()

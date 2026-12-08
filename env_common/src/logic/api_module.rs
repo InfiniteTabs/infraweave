@@ -269,6 +269,8 @@ pub async fn build_module(
 
     let tf_lock_providers: Vec<TfLockProvider> =
         get_providers_from_lockfile(&get_terraform_lockfile(&zip_file).unwrap()).unwrap();
+    env_utils::check_provider_registries(&tf_lock_providers)
+        .map_err(ModuleError::ValidationError)?;
 
     let infraweave_version =
         std::env::var("VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());

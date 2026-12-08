@@ -108,6 +108,10 @@ that the constraints allow, adds the providers it lacks, and drops the ones no
 longer used. A locked version the published providers do not allow, such as
 aws 5.x with `aws-6`, stops the publish.
 
+Providers are installed from the OpenTofu registry, so publishing refuses one
+locked from `registry.terraform.io`. Write its source without the host:
+`hashicorp/random`, not `registry.terraform.io/hashicorp/random`.
+
 ## What publishing does
 
 - Every call is followed the way `tofu init` would follow it: through your
