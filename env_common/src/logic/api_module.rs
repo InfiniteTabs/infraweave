@@ -100,6 +100,8 @@ pub async fn build_module(
         &calls.packages,
     )
     .await?;
+    env_utils::start_from_checked_in_lock(Path::new(manifest_path), temp_dir_path)
+        .map_err(|e| ModuleError::Other(anyhow!("Failed to copy the module's lock file: {e}")))?;
     let lock_result = run_terraform_provider_lock(&temp_dir_path, generate_sbom).await?; // runs docker
 
     tokio::fs::write(

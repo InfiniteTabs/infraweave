@@ -675,6 +675,8 @@ pub async fn build_stack_hcl(
         })
         .collect();
     seed_module_cache(handler, build_dir, "", &module_cache, &BTreeMap::new()).await?;
+    env_utils::start_from_checked_in_lock(Path::new(manifest_path), build_dir)
+        .map_err(|e| ModuleError::ZipError(format!("Failed to copy the stack's lock file: {e}")))?;
     let lock_result = run_terraform_provider_lock(build_dir, generate_sbom)
         .await
         .map_err(|e| ModuleError::ValidationError(format!("Failed to lock providers: {e}")))?;

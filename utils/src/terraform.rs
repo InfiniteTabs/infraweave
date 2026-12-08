@@ -105,6 +105,18 @@ pub async fn get_provider_url_key(
 use bollard::Docker;
 use futures_util::stream::StreamExt;
 
+/// Starts `root`'s lock from the one checked in beside the module or stack, if there is one, so
+/// [`run_terraform_provider_lock`] keeps the provider versions it names that the constraints
+/// allow, adds the providers it lacks and drops the ones no longer used.
+pub fn start_from_checked_in_lock(source_dir: &Path, root: &Path) -> std::io::Result<()> {
+    let lock = source_dir.join(".terraform.lock.hcl");
+    if lock.is_file() {
+        std::fs::copy(&lock, root.join(".terraform.lock.hcl"))?;
+        log::info!("Locking providers from {}", lock.display());
+    }
+    Ok(())
+}
+
 /// Runs terraform init + validate, extracts the lockfile, and optionally generates
 /// a CycloneDX JSON SBOM of the downloaded providers using the official `anchore/syft`
 /// Docker image.
