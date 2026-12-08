@@ -627,4 +627,17 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn the_lock_is_the_root_modules_even_when_the_module_carries_one() {
+        // A directory can list the module before the root's lock, so the zip may too.
+        let zip = zip_of(&[
+            ("S3Bucket-0.0.56/.terraform.lock.hcl", "# the author's"),
+            (".terraform.lock.hcl", "# the root's"),
+        ]);
+        assert_eq!(get_terraform_lockfile(&zip).unwrap(), "# the root's");
+
+        let without = zip_of(&[("S3Bucket-0.0.56/.terraform.lock.hcl", "# the author's")]);
+        assert!(get_terraform_lockfile(&without).is_err());
+    }
 }
