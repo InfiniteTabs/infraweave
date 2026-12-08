@@ -257,6 +257,12 @@ enum Commands {
         #[command(subcommand)]
         command: Option<McpCommands>,
     },
+    /// Read the InfraWeave API directly, for tools and scripts
+    #[command(about = "Authenticated, read-only access to the InfraWeave API")]
+    Api {
+        #[command(subcommand)]
+        command: ApiCommands,
+    },
     /// Generate markdown documentation (hidden)
     #[command(hide = true)]
     GenerateDocs,
@@ -293,6 +299,15 @@ struct ProviderPublishArgs {
     /// Flag to indicate if the return code should be 0 if it already exists, otherwise 1
     #[arg(long)]
     no_fail_on_exist: bool,
+}
+
+#[derive(Subcommand)]
+enum ApiCommands {
+    /// GET an API path and print the response, e.g. `/api/v1/modules`
+    Get {
+        /// The API path, with or without a leading slash
+        path: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -747,6 +762,8 @@ async fn main() {
     let skip_init = matches!(cli.command, Commands::GenerateDocs)
         || matches!(cli.command, Commands::Upgrade { .. })
         || matches!(cli.command, Commands::Login { .. })
+        // Prints JSON that another program parses, and needs no cloud handler.
+        || matches!(cli.command, Commands::Api { .. })
         || matches!(cli.command, Commands::Mcp { command: None })
         || matches!(
             cli.command,
@@ -1118,6 +1135,11 @@ async fn main() {
                 }
             }
         }
+        Commands::Api { command } => match command {
+            ApiCommands::Get { path } => {
+                commands::exit_on_err(commands::api::get(&path).await);
+            }
+        },
         Commands::GenerateDocs => {
             use clap_markdown::MarkdownOptions;
 

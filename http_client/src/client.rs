@@ -340,7 +340,7 @@ fn check_token_expiry(token: &str) -> Result<()> {
 }
 
 /// Make an authenticated HTTP GET request using JWT token
-async fn http_get(path: &str) -> Result<Value> {
+pub async fn http_get(path: &str) -> Result<Value> {
     let endpoint = get_api_endpoint()?;
     let token = get_id_token().await?;
     let url = format!("{}{}", endpoint.trim_end_matches('/'), path);
