@@ -17,6 +17,7 @@ pub mod module_cache;
 pub mod module_package;
 pub mod oci_mirror;
 pub mod oci_module;
+pub mod publish_uploads;
 pub mod remote_module;
 pub mod stack_compare;
 pub mod stack_hcl;

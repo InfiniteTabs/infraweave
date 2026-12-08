@@ -272,6 +272,15 @@ impl CloudProvider for GenericCloudHandler {
     ) -> Result<String, anyhow::Error> {
         self.provider.generate_presigned_url(key, bucket).await
     }
+    async fn generate_presigned_upload_url(
+        &self,
+        key: &str,
+        bucket: &str,
+    ) -> Result<String, anyhow::Error> {
+        self.provider
+            .generate_presigned_upload_url(key, bucket)
+            .await
+    }
     async fn upload_file_base64(
         &self,
         key: &str,

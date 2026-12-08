@@ -27,7 +27,8 @@ use crate::logic::api_provider::upload_provider_cache;
 use crate::logic::module_cache::{check_cache_entries, seed_module_cache};
 use crate::logic::module_package;
 use crate::logic::oci_mirror::{
-    mirror_locked_packages, mirror_payload, store_mirror_copies, MirrorCopy,
+    mirror_locked_packages, mirror_payload, pull_locked_copies, require_locked_packages,
+    store_mirror_copies, MirrorCopy,
 };
 use crate::logic::stack_hcl::compose_config;
 use crate::logic::tf_input_resolver::TfInputResolver;
@@ -624,21 +625,33 @@ pub async fn publish_module_from_zip(
         ..module
     };
 
-    // HTTP API mode: send built module to server for upload/storage only
+    // HTTP API mode: the zip and mirror objects go straight to storage, so the request to the API
+    // names them by digest and stays small.
     if http_client::is_http_mode_enabled() {
-        info!("HTTP mode: Sending built module to API for upload and storage");
+        info!("HTTP mode: Uploading the built module, then publishing it through the API");
 
         let module_json = serde_json::to_value(&module)
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize module: {}", e)))?;
         let job_id = uuid::Uuid::new_v4().to_string();
 
+        let mut mirror = calls.mirror.clone();
+        mirror.extend(pull_locked_copies(&module).await?);
+        let zip_digest = env_utils::sha256_digest(zip_file);
+        let mut objects =
+            std::collections::BTreeMap::from([(zip_digest.clone(), zip_file.to_vec())]);
+        for copy in &mirror {
+            objects.extend(copy.objects.clone());
+        }
+        http_client::http_upload_for_publish("module", &module.module, track, &objects)
+            .await
+            .map_err(|e| ModuleError::PublishError(format!("Failed to upload module: {}", e)))?;
         http_client::http_publish_module(
-            &zip_base64,
+            &zip_digest,
             &module_json,
             track,
             &version,
             &job_id,
-            &mirror_payload(&calls.mirror),
+            &mirror_payload(&mirror),
         )
         .await
         .map_err(|e| ModuleError::PublishError(format!("Failed to upload module: {}", e)))?;
@@ -906,8 +919,8 @@ pub async fn server_publish_module(
     }
 
     check_cache_entries(&module.module_cache)?;
-    mirror_locked_packages(handler, module, all_regions).await?;
     store_mirror_copies(handler, mirror, all_regions).await?;
+    require_locked_packages(handler, module, all_regions).await?;
 
     for region in all_regions.iter() {
         let region_handler = handler.copy_with_region(region).await;

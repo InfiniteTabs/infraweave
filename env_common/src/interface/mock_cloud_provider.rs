@@ -65,6 +65,11 @@ mock! {
             key: &str,
             bucket: &str,
         ) -> Result<String, anyhow::Error>;
+        async fn generate_presigned_upload_url(
+            &self,
+            key: &str,
+            bucket: &str,
+        ) -> Result<String, anyhow::Error>;
         async fn upload_file_base64(
             &self,
             key: &str,

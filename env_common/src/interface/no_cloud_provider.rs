@@ -168,6 +168,14 @@ impl CloudProvider for NoCloudProvider {
         Ok(String::new())
     }
 
+    async fn generate_presigned_upload_url(
+        &self,
+        _key: &str,
+        _bucket: &str,
+    ) -> Result<String, anyhow::Error> {
+        Err(anyhow::anyhow!("no storage to upload to"))
+    }
+
     async fn upload_file_base64(
         &self,
         _key: &str,
