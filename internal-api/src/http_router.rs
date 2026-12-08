@@ -253,6 +253,7 @@ pub fn create_router() -> Router {
             get(get_all_versions_for_module),
         )
         .route("/api/v1/oci/module", get(describe_oci_module))
+        .route("/api/v1/mirror/{digest}", get(get_mirror_record))
         .route(
             "/api/v1/stacks/versions/{track}/{stack}",
             get(get_all_versions_for_stack),
@@ -1705,6 +1706,24 @@ async fn get_all_versions_for_module(
         payload["include_dev000"] = json!(include_dev000);
     }
     handle_result(handlers::get_all_versions_for_module(&payload).await).await
+}
+
+async fn get_mirror_record(Path(digest): Path<String>) -> impl IntoResponse {
+    use env_defs::CloudProvider;
+    let handler = env_common::interface::GenericCloudHandler::default().await;
+    match handler.get_mirror_record(&digest).await {
+        Ok(Some(record)) => Json(json!(record)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("{digest} is not in the mirror") })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[cfg_attr(feature = "swagger", utoipa::path(

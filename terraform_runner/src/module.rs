@@ -246,7 +246,7 @@ pub async fn download_module(
     Ok(())
 }
 
-async fn report_failed_prepare(
+pub(crate) async fn report_failed_prepare(
     handler: &GenericCloudHandler,
     status_handler: &mut DeploymentStatusHandler<'_>,
     error_text: String,

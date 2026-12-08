@@ -32,7 +32,7 @@ pub use file::{
     clean_root, copy_dir_recursive, download_zip, download_zip_to_vec, get_terraform_lockfile,
     get_terraform_tfvars, get_zip_file, get_zip_file_from_str, merge_zips, read_file_base64,
     read_file_from_zip, read_tf_directory, read_tf_files, read_tf_files_from_zip, read_tf_from_zip,
-    store_zip_bytes, tempdir, unzip_file, unzip_vec_to, ZipInput,
+    store_zip_bytes, tempdir, unzip_file, unzip_vec_to, zip_directory_deterministic, ZipInput,
 };
 pub use general::merge_json_dicts;
 pub use json::{
@@ -60,7 +60,7 @@ pub use provider_util::{
 pub use schema_validation::{validate_module_schema, validate_policy_schema};
 pub use stack::read_stack_directory;
 pub use string_utils::{to_camel_case, to_snake_case};
-pub use tar::{get_diff_id_from_zip, targz_to_zip_bytes, zip_bytes_to_targz};
+pub use tar::{get_diff_id_from_zip, targz_to_zip_bytes, unpack_targz_to, zip_bytes_to_targz};
 pub use terraform::{
     get_extra_environment_variables, get_extra_environment_variables_all, get_provider_url_key,
     plan_get_destructive_changes, run_terraform_provider_lock, store_backend_file,

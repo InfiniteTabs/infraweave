@@ -15,7 +15,7 @@ use env_utils::{
     clean_root, get_providers_from_lockfile, get_timestamp, read_tf_from_zip,
     run_terraform_provider_lock, tempdir, zero_pad_semver,
 };
-use log::info;
+use log::{info, warn};
 use stack_compose::{
     compose_with, parse_module_source, version, AuthoringMode, ComposeConfig, Composition,
     ExposedInput, ModuleCall, ModuleKind, ModuleSource, ModuleVariable, OciReference, OciSource,
@@ -29,6 +29,7 @@ use crate::logic::api_stack::{
     collect_required_providers, finish_stack_publish, get_stack_manifest, validate_stack_kind,
     validate_stack_name,
 };
+use crate::logic::module_cache::{cache_under, seed_module_cache};
 use crate::logic::oci_module::{
     pull_module_package, registry_allowed, OciModulePackage, OCI_REGISTRIES_ENV,
 };
@@ -126,9 +127,16 @@ pub async fn resolve_stack_modules(
             ))
         })?;
 
-        // The shorthand names a track; a registry address leaves it to the
-        // version, so ask the call rather than the source.
-        let module = resolve_one(handler, &source.module, &call.track(), constraint).await?;
+        let module = resolve_catalog_call(handler, call, &source.module, constraint).await?;
+        if let Some(reason) = vendor_plan::range_unpinned(constraint, &call.track()) {
+            report_unpinned(&vendor_plan::unpinned_warning(
+                &call.name,
+                &call.source_raw,
+                &reason,
+                &module.version,
+                &format!("version = \"{}\"", module.version),
+            ));
+        }
         resolved.insert(
             call.name.clone(),
             ResolvedCall {
@@ -152,6 +160,21 @@ async fn resolve_oci_call(
 ) -> Result<ResolvedCall, ModuleError> {
     let (mut module, package) = describe_oci_package(source).await?;
     let plan = plan_package(handler, &call.name, source, &package.digest, &package.zip).await?;
+    if let OciReference::Tag(tag) = &source.reference {
+        report_unpinned(&vendor_plan::unpinned_warning(
+            &call.name,
+            &source.raw,
+            &format!("the tag {tag} can be moved"),
+            &package.digest,
+            &format!(
+                "source = \"{}\"",
+                vendor_plan::oci_by_digest(source, &package.digest)
+            ),
+        ));
+    }
+    for warning in &plan.warnings {
+        report_unpinned(warning);
+    }
 
     if module.manifest.spec.providers.is_empty() {
         module.manifest.spec.providers = stack_providers
@@ -304,6 +327,21 @@ fn stack_providers_of(manifest_path: &Path) -> Vec<String> {
         .into_iter()
         .map(|provider| provider.name)
         .collect()
+}
+
+fn report_unpinned(warning: &str) {
+    warn!("{warning}");
+    println!("Warning: {warning}");
+}
+
+pub(crate) async fn resolve_catalog_call(
+    handler: &GenericCloudHandler,
+    call: &ModuleCall,
+    module: &str,
+    constraint: &str,
+) -> Result<ModuleResp, ModuleError> {
+    // Ask the call, not the source: a registry address leaves the track to the version.
+    resolve_one(handler, module, &call.track(), constraint).await
 }
 
 pub(crate) async fn resolve_one(
@@ -600,6 +638,16 @@ pub async fn publish_stack_hcl(
     std::fs::write(build_dir.join("main.tf"), &main_tf)
         .map_err(|e| ModuleError::ZipError(format!("Failed to write main.tf: {e}")))?;
 
+    // Seeded into the build directory so locking providers fetches nothing.
+    let module_cache: Vec<env_defs::CachedModule> = composed
+        .calls
+        .iter()
+        .flat_map(|(label, call)| match &call.oci {
+            Some(oci) => oci.plan.cache.clone(),
+            None => cache_under(label, &call.module.module_cache),
+        })
+        .collect();
+    seed_module_cache(handler, build_dir, "", &module_cache, &BTreeMap::new()).await?;
     let lock_file = run_terraform_provider_lock(build_dir)
         .await
         .map_err(|e| ModuleError::ValidationError(format!("Failed to lock providers: {e}")))?;
@@ -683,16 +731,8 @@ pub async fn publish_stack_hcl(
             let nested = call
                 .oci
                 .iter()
-                .flat_map(|oci| &oci.plan.lock)
-                .map(|entry| StackModule {
-                    module: entry.module.clone(),
-                    version: entry.version.clone(),
-                    track: entry.track.clone(),
-                    s3_key: entry.s3_key.clone(),
-                    source: entry.source.clone(),
-                    digest: Some(entry.digest.clone()),
-                    path: Some(entry.path.clone()),
-                });
+                .flat_map(|oci| &oci.plan.calls)
+                .map(|entry| entry.recorded());
             std::iter::once(top).chain(nested)
         })
         .collect();
@@ -741,6 +781,8 @@ pub async fn publish_stack_hcl(
         ), // replaced by the content-addressed key when stored, see `content_addressed`
         digest: None,
         oci_artifact_set,
+        module_cache,
+        bundled_modules: Vec::new(),
         stack_data: Some(ModuleStackData {
             modules: stack_modules,
         }),
@@ -2159,9 +2201,9 @@ terraform {
 
         // The site and the cdn, the cdn once although it is called twice.
         assert_eq!(oci.plan.packages.len(), 2);
-        let paths: Vec<&str> = oci.plan.lock.iter().map(|e| e.path.as_str()).collect();
+        let paths: Vec<&str> = oci.plan.calls.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, vec!["site.cdn_a", "site.cdn_b"]);
-        let cdn_digest = &oci.plan.lock[0].digest;
+        let cdn_digest = &oci.plan.calls[0].digest;
 
         let build = tempfile::tempdir().unwrap();
         vendor_plan::apply(&oci.plan, build.path()).expect("vendor");
@@ -2365,5 +2407,108 @@ terraform {
                 assert!(copy.objects.contains_key(blob), "{blob}");
             }
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs an OCI registry; set INFRAWEAVE_TEST_OCI_REGISTRY"]
+    async fn oci_registry_a_module_keeps_its_sources_and_records_what_they_resolved_to() {
+        use crate::logic::vendor_plan::plan_directory;
+
+        let inner = format!("oci://{}/modules/kept-inner?tag=1", registry());
+        let outer = format!("oci://{}/modules/kept-outer?tag=1", registry());
+        let edge = format!("oci://{}/modules/kept-edge?tag=1", registry());
+        push_package("modules/kept-inner", "1", SITE).await;
+        push_package("modules/kept-edge", "1", SITE).await;
+        push_zip(
+            "modules/kept-outer",
+            "1",
+            module_zip(&format!("{SITE}\n{}", call_to("inner", &inner))),
+        )
+        .await;
+
+        // A call to a package that calls another, a local submodule calling a third, and a
+        // `.terraform/` left by a local `tofu init`, whose downloads are not the author's.
+        let author = tempfile::tempdir().unwrap();
+        let write = |path: &str, contents: &str| {
+            let file = author.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, contents).unwrap();
+        };
+        let main_tf = format!(
+            "{}{}",
+            call_to("site", &outer),
+            call_to("edge", "./modules/edge")
+        );
+        let edge_tf = call_to("cdn", &edge);
+        write("main.tf", &main_tf);
+        write("modules/edge/main.tf", &edge_tf);
+        write(
+            ".terraform/modules/site/main.tf",
+            &call_to("x", "git::https://example.com/x.git"),
+        );
+
+        let handler = handler();
+        let build = tempfile::tempdir().unwrap();
+        env_utils::copy_dir_recursive(author.path(), build.path()).unwrap();
+        let plan = plan_directory(&handler, build.path(), "web")
+            .await
+            .expect("plan");
+        vendor_plan::apply(&plan, build.path()).expect("apply");
+
+        let mut cache: Vec<(String, String, String)> = plan
+            .cache
+            .iter()
+            .map(|entry| {
+                (
+                    entry.key.clone(),
+                    entry.source.clone(),
+                    entry.package.kind.clone(),
+                )
+            })
+            .collect();
+        cache.sort();
+        assert_eq!(
+            cache,
+            vec![
+                ("edge.cdn".to_string(), edge.clone(), "oci".to_string()),
+                ("site".to_string(), outer.clone(), "oci".to_string()),
+                ("site.inner".to_string(), inner.clone(), "oci".to_string()),
+            ]
+        );
+        for entry in &plan.cache {
+            assert!(entry.package.digest.starts_with("sha256:"));
+            assert_eq!(
+                entry.package.key,
+                crate::logic::api_module::mirror_key(&entry.package.digest)
+            );
+        }
+        // OCI packages are mirrored with their signatures, not as zips.
+        assert!(plan.mirror_copies().is_empty());
+
+        assert_eq!(
+            std::fs::read_to_string(build.path().join("main.tf")).unwrap(),
+            main_tf
+        );
+        assert_eq!(
+            std::fs::read_to_string(build.path().join("modules/edge/main.tf")).unwrap(),
+            edge_tf
+        );
+        assert!(!build.path().join(".modules").exists());
+
+        // Every call is by tag, so each is frozen with a warning.
+        let mut warned: Vec<&str> = plan
+            .warnings
+            .iter()
+            .map(|warning| warning.split(' ').next().unwrap())
+            .collect();
+        warned.sort();
+        assert_eq!(warned, vec!["edge.cdn", "site", "site.inner"]);
+        assert!(
+            plan.warnings.iter().all(|warning| warning
+                .contains("This version freezes it as sha256:")
+                && warning.contains("?digest=sha256:")),
+            "{:?}",
+            plan.warnings
+        );
     }
 }

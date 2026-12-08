@@ -41,6 +41,36 @@ pub struct StackModule {
     pub path: Option<String>,
 }
 
+/// A module OpenTofu would download for a call, taken from the mirror instead.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct CachedModule {
+    /// OpenTofu's key for the call from the module's (or stack's) root: `site`, `edge.cdn`.
+    pub key: String,
+    /// The `source` as written; OpenTofu uses the copy only while the call still says this.
+    pub source: String,
+    /// For a module registry address, the version it resolved to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub package: CachedPackage,
+    /// The module's directory in the package; empty for its root.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+}
+
+/// What the runner fetches for a cached module, and checks it against.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CachedPackage {
+    /// `oci`: an OpenTofu module package, whose manifest is at `key` and whose
+    /// zip is the blob it names, beside it. `zip`: a zip at `key`.
+    pub kind: String,
+    /// `sha256:<hex>` of the manifest, or of the zip.
+    pub digest: String,
+    /// Where it is in the modules storage, usually `mirror/sha256/<hex>`.
+    pub key: String,
+}
+
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct TfRequiredProvider {
@@ -119,6 +149,14 @@ pub struct ModuleResp {
     pub digest: Option<String>,
     pub oci_artifact_set: Option<OciArtifactSet>,
     pub stack_data: Option<ModuleStackData>,
+    /// Every module it calls that is not inside it, at any depth, as bundled at publish. A stack
+    /// keeps the same in `stack_data`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundled_modules: Vec<StackModule>,
+    /// The modules OpenTofu installs for its calls, as resolved at publish. The runner checks each
+    /// digest and puts it where `tofu init` looks, so nothing is downloaded at deploy time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub module_cache: Vec<CachedModule>,
     pub version_diff: Option<ModuleVersionDiff>,
     pub cpu: String,
     pub memory: String,

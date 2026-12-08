@@ -276,6 +276,11 @@ enum Commands {
         #[command(subcommand)]
         command: VscodeCommands,
     },
+    /// Inspect what InfraWeave keeps of modules fetched from outside the catalog
+    Mirror {
+        #[command(subcommand)]
+        command: MirrorCommands,
+    },
     /// Generate markdown documentation (hidden)
     #[command(hide = true)]
     GenerateDocs,
@@ -536,6 +541,30 @@ struct StackPublishArgs {
     /// Do not fail if the stack version already exists
     #[arg(long)]
     no_fail_on_exist: bool,
+}
+
+#[derive(Subcommand)]
+enum MirrorCommands {
+    /// Show what the mirror records of a module, by its digest
+    #[command(after_help = r#"The digests are in a module's record.
+
+Example:
+```
+$ infraweave mirror show sha256:4e1a…
+digest       sha256:4e1a…
+kind         oci
+source       oci://ghcr.io/acme/network?tag=2.1.0
+registry     ghcr.io
+repository   acme/network
+resolved     2.1.0
+size         18432
+mirrored at  2026-12-02T09:14:03Z
+referrers    cosign-signature sha256:d5e0…
+```"#)]
+    Show {
+        /// The digest, e.g. sha256:4e1a…
+        digest: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1167,6 +1196,11 @@ async fn main() {
         Commands::Api { command } => match command {
             ApiCommands::Get { path } => {
                 commands::exit_on_err(commands::api::get(&path).await);
+            }
+        },
+        Commands::Mirror { command } => match command {
+            MirrorCommands::Show { digest } => {
+                commands::mirror::handle_show(&digest).await;
             }
         },
         Commands::Vscode { command } => match command {

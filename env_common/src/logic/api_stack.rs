@@ -19,7 +19,7 @@ use regex::Regex;
 use serde_json::Value as JsonValue;
 use stack_compose::AuthoringMode;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
     path::Path,
 };
@@ -44,7 +44,8 @@ use crate::{
         api_infra::{get_default_cpu, get_default_memory},
         api_module::{compare_latest_version, upload_module, verify_stored_zip},
         api_provider::upload_provider_cache,
-        oci_mirror::mirror_stack_packages,
+        module_cache::{cache_under, check_cache_entries, seed_module_cache},
+        oci_mirror::mirror_locked_packages,
         tf_input_resolver::TfInputResolver,
         tf_provider_mgmt::TfProviderMgmt,
         tf_root_module::{module_block, providers, variables},
@@ -346,6 +347,17 @@ pub async fn publish_stack(
         .await
         .expect("Unable to write root main.tf");
 
+    // Seeded into the build directory so locking providers fetches nothing.
+    let module_cache: Vec<env_defs::CachedModule> = claim_modules
+        .iter()
+        .flat_map(|(deployment, module)| {
+            cache_under(&deployment.metadata.name, &module.module_cache)
+        })
+        .collect();
+    seed_module_cache(handler, temp_dir, "", &module_cache, &BTreeMap::new())
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+
     // Create lock-file
     let tf_lock_file_content = run_terraform_provider_lock(temp_dir).await.unwrap(); // runs docker
     tokio::fs::write(temp_dir.join(".terraform.lock.hcl"), &tf_lock_file_content)
@@ -507,6 +519,8 @@ pub async fn publish_stack(
         digest: None,
         oci_artifact_set,
         stack_data,
+        module_cache,
+        bundled_modules: Vec::new(),
         version_diff,
         cpu,
         memory,
@@ -581,7 +595,7 @@ pub(crate) async fn finish_stack_publish(
     let all_regions = handler.get_all_regions().await?;
 
     // Before the stack, so no region stores a stack naming a package it lacks.
-    mirror_stack_packages(handler, module, &all_regions).await?;
+    mirror_locked_packages(handler, module, &all_regions).await?;
 
     let concurrency_limit_env = std::env::var("CONCURRENCY_LIMIT")
         .unwrap_or_else(|_| "".to_string())
@@ -721,7 +735,8 @@ pub async fn server_publish_stack(
         )));
     }
 
-    mirror_stack_packages(handler, module, all_regions).await?;
+    check_cache_entries(&module.module_cache)?;
+    mirror_locked_packages(handler, module, all_regions).await?;
 
     for region in all_regions.iter() {
         let region_handler = handler.copy_with_region(region).await;
@@ -2642,6 +2657,8 @@ output "bucket2__list_of_strings" {
                     },
                 ],
                 tf_extra_environment_variables: vec![],
+                module_cache: Vec::new(),
+                bundled_modules: Vec::new(),
                 stack_data: None,
                 version_diff: None,
                 cpu: get_default_cpu(),
@@ -2947,6 +2964,8 @@ output "bucket2__list_of_strings" {
                     },
                 ],
                 tf_extra_environment_variables: vec![],
+                module_cache: Vec::new(),
+                bundled_modules: Vec::new(),
                 stack_data: None,
                 version_diff: None,
                 cpu: get_default_cpu(),
@@ -3062,6 +3081,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3179,6 +3200,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3304,6 +3327,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3434,6 +3459,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3549,6 +3576,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3707,6 +3736,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3820,6 +3851,8 @@ output "bucket2__list_of_strings" {
                 sensitive: false,
             }],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3884,6 +3917,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),
@@ -3967,6 +4002,8 @@ output "bucket2__list_of_strings" {
                     sensitive: false,
                 }],
                 tf_extra_environment_variables: vec![],
+                module_cache: Vec::new(),
+                bundled_modules: Vec::new(),
                 stack_data: None,
                 version_diff: None,
                 cpu: get_default_cpu(),
@@ -4043,6 +4080,8 @@ output "bucket2__list_of_strings" {
                     sensitive: false,
                 }],
                 tf_extra_environment_variables: vec![],
+                module_cache: Vec::new(),
+                bundled_modules: Vec::new(),
                 stack_data: None,
                 version_diff: None,
                 cpu: get_default_cpu(),
@@ -4194,6 +4233,8 @@ output "bucket2__list_of_strings" {
                 },
             ],
             tf_extra_environment_variables: vec![],
+            module_cache: Vec::new(),
+            bundled_modules: Vec::new(),
             stack_data: None,
             version_diff: None,
             cpu: get_default_cpu(),

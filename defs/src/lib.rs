@@ -52,10 +52,10 @@ pub use mirror::{
     get_mirror_record_identifier, MirrorRecord, MirroredArtifact, MIRROR_RECORD_SORT_KEY,
 };
 pub use module::{
-    deserialize_module_manifest, get_module_identifier, Metadata, ModuleDiffAddition,
-    ModuleDiffChange, ModuleDiffRemoval, ModuleExample, ModuleManifest, ModuleResp, ModuleSpec,
-    ModuleStackData, ModuleVersionDiff, Provider, StackModule, TfLockProvider, TfRequiredProvider,
-    TfValidation,
+    deserialize_module_manifest, get_module_identifier, CachedModule, CachedPackage, Metadata,
+    ModuleDiffAddition, ModuleDiffChange, ModuleDiffRemoval, ModuleExample, ModuleManifest,
+    ModuleResp, ModuleSpec, ModuleStackData, ModuleVersionDiff, Provider, StackModule,
+    TfLockProvider, TfRequiredProvider, TfValidation,
 };
 pub use notification::NotificationData;
 pub use oci::{
