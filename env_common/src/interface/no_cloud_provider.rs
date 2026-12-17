@@ -1,7 +1,7 @@
 use env_defs::{
     CloudProvider, CloudProviderCommon, Dependent, DeploymentResp, EventData,
-    GenericFunctionResponse, InfraChangeRecord, JobStatus, LogData, ModuleResp, NotificationData,
-    PolicyResp, ProjectData, ProviderResp,
+    GenericFunctionResponse, InfraChangeRecord, JobStatus, LogData, MirrorRecord, ModuleResp,
+    NotificationData, PolicyResp, ProjectData, ProviderResp,
 };
 use serde_json::Value;
 use std::{future::Future, pin::Pin};
@@ -233,6 +233,13 @@ impl CloudProvider for NoCloudProvider {
         _track: &str,
         _version: &str,
     ) -> Result<Option<ModuleResp>, anyhow::Error> {
+        Ok(None)
+    }
+
+    async fn get_mirror_record(
+        &self,
+        _digest: &str,
+    ) -> Result<Option<MirrorRecord>, anyhow::Error> {
         Ok(None)
     }
 

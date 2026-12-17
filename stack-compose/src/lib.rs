@@ -53,7 +53,8 @@ pub use refs::{ModuleUse, Reference};
 pub use repeat::{Binding, RepeatCheck, RepeatFix, RepeatKind, Suggestion};
 pub use solution::{naming, review, Candidate, Exposure, Naming, Port, Replacement, Review, Wire};
 pub use source::{
-    module_source, parse_module_source, target_system, InfraWeaveSource, ModuleSource, SourceError,
+    module_source, parse_module_source, target_system, InfraWeaveSource, ModuleSource,
+    OciReference, OciSource, SourceError,
 };
 pub use types::{infer, infer_source, Type, TypeEnv};
 pub use validate::{validate, Diagnostic, Severity};

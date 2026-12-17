@@ -7,8 +7,8 @@ mod catalog;
 use serde::{Deserialize, Serialize};
 use stack_compose::{
     connect, edit, parse_stack as parse, repeat, validate, version, ComposeConfig, Diagnostic,
-    Graph, ModuleKind, ModuleSource, ParseError, ParsedStack, RepeatKind, ResolvedModule, Severity,
-    SourceFile, StackInterface,
+    Graph, ModuleKind, ModuleSource, OciReference, ParseError, ParsedStack, RepeatKind,
+    ResolvedModule, Severity, SourceFile, StackInterface,
 };
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
@@ -106,11 +106,20 @@ export interface Assignment {
 export interface Requirement {
   /** The `module` block label. */
   call: string;
-  /** Catalog id to look up. */
+  /** Where the module comes from: the catalog, or an OCI registry. */
+  kind: "catalog" | "oci";
+  /** Catalog id to look up; for an OCI call, its `oci://` address. */
   module: string;
+  /** Release track; `oci` for an OCI call. */
   track: string;
+  /** The version or constraint; for an OCI call, its tag or digest. */
   versionConstraint: string | null;
-  /** Ready-made API path listing every published version. */
+  /** The `oci://` address as written, for an OCI call. */
+  source: string | null;
+  /**
+   * Ready-made API path to fetch catalog entries for this call from: every
+   * published version, or for an OCI call, the package described.
+   */
   versionsPath: string;
   /** Arguments currently assigned on this call. */
   inputs: Assignment[];
@@ -322,6 +331,10 @@ export interface CatalogEntry {
   tf_outputs?: { name: string; description?: string; sensitive?: boolean | null }[];
   tf_extra_environment_variables?: string[];
   manifest?: { spec?: { providers?: { name: string }[] } };
+  /** The `oci://` address this entry describes, for an OCI package. */
+  source?: string;
+  /** `sha256:<hex>` of what the entry describes. */
+  digest?: string;
   [key: string]: unknown;
 }
 
@@ -416,9 +429,11 @@ impl From<JsConfig> for ComposeConfig {
 #[serde(rename_all = "camelCase")]
 pub struct Requirement {
     pub call: String,
-    /// Catalog id to look up, e.g. `s3bucket`.
+    pub kind: &'static str,
+    /// Catalog id; for an OCI call, its address, which keeps same-named packages apart.
     pub module: String,
     pub track: String,
+    pub source: Option<String>,
     pub version_constraint: Option<String>,
     pub versions_path: String,
     pub inputs: Vec<Assignment>,
@@ -1334,18 +1349,42 @@ fn requirements_of(parsed: &ParsedStack) -> Vec<Requirement> {
         .module_calls
         .iter()
         .filter_map(|call| {
-            let ModuleSource::InfraWeave(source) = &call.source else {
-                return None;
-            };
-            // A registry address names no track, so the version says which one
-            // this call wants.
-            let track = call.track();
+            let (kind, module, track, version_constraint, source, versions_path) =
+                match &call.source {
+                    // A registry address names no track; the version says which one.
+                    ModuleSource::InfraWeave(source) => {
+                        let track = call.track();
+                        (
+                            "catalog",
+                            source.module.clone(),
+                            track.clone(),
+                            call.version_constraint().map(str::to_string),
+                            None,
+                            format!("/api/v1/modules/versions/{}/{}", track, source.module),
+                        )
+                    }
+                    // The browser cannot reach a registry; the API describes the package.
+                    ModuleSource::Oci(source) => (
+                        "oci",
+                        source.raw.clone(),
+                        "oci".to_string(),
+                        Some(match &source.reference {
+                            OciReference::Tag(tag) => tag.clone(),
+                            OciReference::Digest(digest) => digest.clone(),
+                        }),
+                        Some(source.raw.clone()),
+                        format!("/api/v1/oci/module?source={}", percent_encode(&source.raw)),
+                    ),
+                    _ => return None,
+                };
             Some(Requirement {
                 call: call.name.clone(),
-                versions_path: format!("/api/v1/modules/versions/{}/{}", track, source.module),
-                module: source.module.clone(),
+                kind,
+                versions_path,
+                module,
                 track,
-                version_constraint: call.version_constraint().map(str::to_string),
+                source,
+                version_constraint,
                 inputs: call
                     .inputs
                     .iter()
@@ -1382,6 +1421,30 @@ fn resolve_against(
     let mut diagnostics = Vec::new();
 
     for call in &parsed.module_calls {
+        if let ModuleSource::Oci(source) = &call.source {
+            match catalog
+                .iter()
+                .find(|entry| entry.source.as_deref() == Some(source.raw.as_str()))
+            {
+                Some(entry) => {
+                    let mut module = entry.to_resolved();
+                    module.vendor_path = entry
+                        .digest
+                        .as_deref()
+                        .map(|digest| source.vendor_path(digest));
+                    resolved.insert(call.name.clone(), module);
+                }
+                None => diagnostics.push(diagnostic(
+                    "module-not-in-catalog",
+                    format!(
+                        "module \"{}\": nothing was fetched for {}. Fetch the path listed in \
+                         `requirements` before composing.",
+                        call.name, source.raw
+                    ),
+                )),
+            }
+            continue;
+        }
         let ModuleSource::InfraWeave(source) = &call.source else {
             continue;
         };
@@ -1425,6 +1488,18 @@ fn resolve_against(
     (resolved, diagnostics)
 }
 
+fn percent_encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 fn diagnostic(code: &str, message: String) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
@@ -1458,4 +1533,63 @@ fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
     value
         .serialize(&serializer)
         .map_err(|e| JsValue::from_str(&format!("failed to return a result: {e}")))
+}
+
+#[cfg(test)]
+mod oci_tests {
+    use super::*;
+
+    const SOURCE: &str = "oci://registry.acme.example/modules/static-site?tag=1.2.0";
+
+    fn parsed() -> ParsedStack {
+        let main_tf =
+            format!("module \"site\" {{\n  source = \"{SOURCE}\"\n  name   = \"docs\"\n}}\n");
+        parse(
+            &[SourceFile::new("main.tf", main_tf)],
+            &ComposeConfig::default(),
+        )
+        .expect("parse")
+    }
+
+    #[test]
+    fn an_oci_call_asks_the_api_to_describe_its_package() {
+        let requirements = requirements_of(&parsed());
+        assert_eq!(requirements.len(), 1);
+        let requirement = &requirements[0];
+        assert_eq!(requirement.kind, "oci");
+        assert_eq!(requirement.source.as_deref(), Some(SOURCE));
+        assert_eq!(requirement.version_constraint.as_deref(), Some("1.2.0"));
+        assert_eq!(
+            requirement.versions_path,
+            "/api/v1/oci/module?source=oci%3A%2F%2Fregistry.acme.example%2Fmodules%2Fstatic-site%3Ftag%3D1.2.0"
+        );
+    }
+
+    #[test]
+    fn the_described_package_resolves_the_call_by_its_source() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let entry: CatalogEntry = serde_json::from_value(serde_json::json!({
+            "module": "static-site",
+            "module_name": "static-site",
+            "version": "1.2.0",
+            "tf_variables": [{ "name": "name", "type": "string" }],
+            "tf_outputs": [{ "name": "url" }],
+            "source": SOURCE,
+            "digest": digest
+        }))
+        .unwrap();
+
+        let (resolved, diagnostics) = resolve_against(&parsed(), &[entry]);
+
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(resolved["site"].vendor_dir(), "./.modules/aaaaaaaaaaaa");
+        assert_eq!(resolved["site"].outputs, vec!["url".to_string()]);
+    }
+
+    #[test]
+    fn an_undescribed_package_is_reported() {
+        let (resolved, diagnostics) = resolve_against(&parsed(), &[]);
+        assert!(resolved.is_empty());
+        assert_eq!(diagnostics[0].code, "module-not-in-catalog");
+    }
 }
