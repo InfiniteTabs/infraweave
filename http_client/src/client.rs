@@ -915,6 +915,23 @@ pub async fn http_publish_module(
     http_post(path, &body).await
 }
 
+/// Promote a published module or stack (`kind`) to another track via HTTP API, as it is.
+pub async fn http_promote(
+    kind: &str,
+    track: &str,
+    name: &str,
+    version: &str,
+    to_track: &str,
+    to_version: &str,
+    comment: Option<&str>,
+) -> Result<Value> {
+    http_post(
+        &format!("/api/v1/{kind}/{track}/{name}/{version}/promote"),
+        &json!({ "to_track": to_track, "to_version": to_version, "comment": comment }),
+    )
+    .await
+}
+
 /// Deprecate a module version via HTTP API (using PUT)
 pub async fn http_deprecate_module(
     track: &str,
