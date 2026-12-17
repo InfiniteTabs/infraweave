@@ -1,0 +1,24 @@
+[package]
+name = "stack-compose"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Deliberately dependency-light and free of I/O, async and cloud SDKs so that this
+# crate compiles to `wasm32-unknown-unknown` for the web UI while `env_common`
+# uses the exact same code path when publishing. Anything that needs the network
+# (resolving a module version, downloading a zip) is the caller's job.
+[dependencies]
+hcl-rs = { workspace = true }
+# The manifest that makes a directory an InfraWeave package is YAML, and its
+# example keys are checked with the same snake_case rule publishing uses.
+serde_yaml = { workspace = true }
+heck = "0.5"
+serde = { workspace = true }
+serde_json = { workspace = true }
+semver = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
