@@ -26,6 +26,7 @@ use std::{cmp::Ordering, path::Path};
 
 use crate::logic::api_provider::upload_provider_cache;
 use crate::logic::module_cache::{check_cache_entries, seed_module_cache};
+use crate::logic::module_package;
 use crate::logic::oci_mirror::{
     mirror_locked_packages, mirror_payload, store_mirror_copies, MirrorCopy,
 };
@@ -740,6 +741,22 @@ pub async fn publish_module(
 
     // Version diff feature has been deprecated - always set to None for backward compatibility
     module.version_diff = None;
+
+    // In HTTP mode the API checks the version, after the push; a tag must not be pushed for a
+    // version it would refuse.
+    if module_package::configured_repository().is_some()
+        && http_client::is_http_mode_enabled()
+        && http_client::http_get_module_version(track, &module.module, &module.version)
+            .await
+            .is_ok()
+    {
+        return Err(ModuleError::ModuleVersionExists(
+            module.version.clone(),
+            format!("{} {} is already published", module.module, module.version),
+        ));
+    }
+    // Plain OpenTofu installs the module from there, without InfraWeave.
+    module.package = module_package::push_module_package(&module, &module_zip).await?;
 
     let zip_base64 = base64.encode(&module_zip);
 

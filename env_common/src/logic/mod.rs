@@ -15,6 +15,7 @@ mod api_stack;
 mod api_stack_test;
 mod common;
 pub mod module_cache;
+pub mod module_package;
 pub mod oci_mirror;
 pub mod oci_module;
 pub mod remote_module;
