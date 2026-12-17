@@ -115,6 +115,7 @@ module "api" {
   publish_auth_rego_policy         = var.publish_auth_rego_policy
   telemetry_exporter               = var.internal_api_telemetry_exporter
   telemetry_environment            = var.telemetry_environment
+  internal_api_image_uri           = var.internal_api_image_uri
 
   user_pool_id      = try(local.resolved_auth_config.user_pool_id, "")
   cognito_client_id = try(local.resolved_auth_config.client_id, "")
