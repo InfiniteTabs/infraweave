@@ -1,0 +1,23 @@
+[package]
+name = "stack-compose-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A thin JS binding over `stack-compose`. All the logic lives in that crate; this
+# one only translates at the boundary, so the browser runs byte-for-byte the same
+# parser, validator and composer as the publisher.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+stack-compose = { path = "../stack-compose" }
+wasm-bindgen = "0.2"
+serde-wasm-bindgen = "0.6"
+serde = { workspace = true }
+serde_json = { workspace = true }
+console_error_panic_hook = "0.1"
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }
