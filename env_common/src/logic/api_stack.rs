@@ -50,7 +50,10 @@ use crate::{
         },
         api_provider::upload_provider_cache,
         module_cache::{cache_under, check_cache_entries, seed_module_cache},
-        oci_mirror::mirror_locked_packages,
+        oci_mirror::{
+            mirror_locked_packages, mirror_payload, pull_locked_copies, require_locked_packages,
+            store_mirror_copies, MirrorCopy,
+        },
         tf_input_resolver::TfInputResolver,
         tf_provider_mgmt::TfProviderMgmt,
         tf_root_module::{module_block, providers, variables},
@@ -721,10 +724,20 @@ pub async fn publish_stack(
                 ),
             }
         }
-        info!("HTTP mode: Sending built stack to API for upload and storage");
+        info!("HTTP mode: Uploading the built stack, then publishing it through the API");
         let module_json = serde_json::to_value(&stack_module)
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize stack: {}", e)))?;
-        http_client::http_publish_stack(&zip_base64, &module_json)
+        let mirror = pull_locked_copies(&stack_module).await?;
+        let zip_digest = env_utils::sha256_digest(&stack_zip);
+        let mut objects =
+            std::collections::BTreeMap::from([(zip_digest.clone(), stack_zip.clone())]);
+        for copy in &mirror {
+            objects.extend(copy.objects.clone());
+        }
+        http_client::http_upload_for_publish("stack", &stack_module.module, track, &objects)
+            .await
+            .map_err(|e| ModuleError::PublishError(format!("Failed to upload stack: {}", e)))?;
+        http_client::http_publish_stack(&zip_digest, &module_json, &mirror_payload(&mirror))
             .await
             .map_err(|e| ModuleError::PublishError(format!("Failed to upload stack: {}", e)))?;
         info!("Stack uploaded successfully via HTTP API");
@@ -847,6 +860,7 @@ pub async fn server_publish_stack(
     handler: &GenericCloudHandler,
     module: &ModuleResp,
     zip_base64: &str,
+    mirror: &[MirrorCopy],
     all_regions: &[String],
 ) -> Result<(), ModuleError> {
     if all_regions.is_empty() {
@@ -875,7 +889,8 @@ pub async fn server_publish_stack(
     }
 
     check_cache_entries(&module.module_cache)?;
-    mirror_locked_packages(handler, module, all_regions).await?;
+    store_mirror_copies(handler, mirror, all_regions).await?;
+    require_locked_packages(handler, module, all_regions).await?;
 
     for region in all_regions.iter() {
         let region_handler = handler.copy_with_region(region).await;

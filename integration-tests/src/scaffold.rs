@@ -102,6 +102,9 @@ impl TestContext {
     }
 }
 
+/// An OCI registry, for modules published to one and called by `oci://`.
+pub const REGISTRY_IMAGE: &str = "registry";
+
 /// Returns the path to the integration-tests directory (resolved at compile time).
 pub fn integration_tests_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -120,6 +123,7 @@ pub fn get_image_name(original_image: &str, tag: &str) -> (String, String) {
         AZURE_FUNCTION_BASE_IMAGE => "azure-functions-python",
         JAEGER_IMAGE => "jaeger-all-in-one",
         K3S_IMAGE => "k3s",
+        REGISTRY_IMAGE => "registry",
         _ => return (original_image.to_string(), tag.to_string()),
     };
 

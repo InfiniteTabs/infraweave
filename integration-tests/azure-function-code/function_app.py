@@ -69,6 +69,8 @@ def handler(req: func.HttpRequest) -> func.HttpResponse:
             return read_logs(req)
         elif event == 'generate_presigned_url':
             return generate_presigned_url(req)
+        elif event == 'generate_presigned_upload_url':
+            return generate_presigned_url(req, BlobSasPermissions(create=True, write=True))
         elif event == 'get_job_status':
             return get_job_status(req)
         elif event == 'get_environment_variables':
@@ -133,7 +135,7 @@ def transact_write(req: func.HttpRequest) -> func.HttpResponse:
     )
 
 
-def generate_presigned_url(req: func.HttpRequest) -> func.HttpResponse:
+def generate_presigned_url(req: func.HttpRequest, permission=BlobSasPermissions(read=True)) -> func.HttpResponse:
     try:
         req_body = req.get_json()
     except ValueError:
@@ -156,7 +158,7 @@ def generate_presigned_url(req: func.HttpRequest) -> func.HttpResponse:
         account_name=account_name,
         container_name=container_name,
         blob_name=blob_name,
-        permission=BlobSasPermissions(read=True),  # Use read permissions for download access
+        permission=permission,
         expiry=sas_expiry,
         account_key=account_key,
     )

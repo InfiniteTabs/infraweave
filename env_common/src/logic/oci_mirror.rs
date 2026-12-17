@@ -2,7 +2,7 @@
 //! under `mirror/sha256/<hex>`, so it can be checked or pushed again after the original changes.
 //! The `MIRROR#<digest>` record is written after the objects, so a record means they are there.
 
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 use base64::engine::general_purpose::STANDARD as base64;
 use base64::Engine;
@@ -280,6 +280,7 @@ async fn store(
         .map_err(|e| failed(&e))
 }
 
+/// The records, each object named by digest for the API to take from uploads.
 pub fn mirror_payload(copies: &[MirrorCopy]) -> serde_json::Value {
     serde_json::Value::Array(
         copies
@@ -289,8 +290,8 @@ pub fn mirror_payload(copies: &[MirrorCopy]) -> serde_json::Value {
                     "record": copy.record,
                     "objects": copy
                         .objects
-                        .iter()
-                        .map(|(digest, bytes)| (digest.clone(), json!(base64.encode(bytes))))
+                        .keys()
+                        .map(|digest| (digest.clone(), serde_json::Value::Null))
                         .collect::<serde_json::Map<String, serde_json::Value>>(),
                 })
             })
@@ -298,9 +299,22 @@ pub fn mirror_payload(copies: &[MirrorCopy]) -> serde_json::Value {
     )
 }
 
-/// Refuses a copy whose objects do not match their digests or that lacks what its record names.
+/// The objects a payload names, to be taken from uploads.
+pub fn uploaded_objects(payload: Option<&serde_json::Value>) -> Vec<String> {
+    payload
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["objects"].as_object().into_iter().flatten())
+        .map(|(digest, _)| digest.clone())
+        .collect()
+}
+
+/// Each object's bytes are in `uploaded`, by digest. Refuses a copy whose objects do not match
+/// their digests or that lacks what its record names.
 pub fn mirror_copies_from_payload(
     payload: Option<&serde_json::Value>,
+    uploaded: &BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<MirrorCopy>, ModuleError> {
     let invalid = |reason: String| ModuleError::ValidationError(format!("mirror: {reason}"));
     let mut copies = Vec::new();
@@ -308,11 +322,15 @@ pub fn mirror_copies_from_payload(
         let record: MirrorRecord = serde_json::from_value(entry["record"].clone())
             .map_err(|e| invalid(format!("a record could not be read: {e}")))?;
         let mut objects = BTreeMap::new();
-        for (digest, encoded) in entry["objects"].as_object().into_iter().flatten() {
-            let bytes = encoded
-                .as_str()
-                .and_then(|encoded| base64.decode(encoded).ok())
-                .ok_or_else(|| invalid(format!("{digest} is not base64")))?;
+        for digest in entry["objects"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys())
+        {
+            let bytes = uploaded
+                .get(digest)
+                .cloned()
+                .ok_or_else(|| invalid(format!("{digest} was not uploaded")))?;
             objects.insert(digest.clone(), bytes);
         }
         copies.push(MirrorCopy { record, objects });
@@ -385,6 +403,37 @@ pub async fn mirror_locked_packages(
     module: &ModuleResp,
     all_regions: &[String],
 ) -> Result<(), ModuleError> {
+    in_every_region(handler, module, all_regions, true).await
+}
+
+/// The API pulls nothing: only the machine publishing needs access to the registries, and it sends
+/// the copies. This refuses a module or stack whose packages some region still lacks.
+pub async fn require_locked_packages(
+    handler: &GenericCloudHandler,
+    module: &ModuleResp,
+    all_regions: &[String],
+) -> Result<(), ModuleError> {
+    in_every_region(handler, module, all_regions, false).await
+}
+
+/// Each OCI package the record names, pulled with what refers to it, to send to the API.
+pub async fn pull_locked_copies(module: &ModuleResp) -> Result<Vec<MirrorCopy>, ModuleError> {
+    let mut copies = BTreeMap::new();
+    for package in locked_packages(module) {
+        if let Entry::Vacant(slot) = copies.entry(package.digest) {
+            let copy = pull_mirror_copy(&package.source, slot.key()).await?;
+            slot.insert(copy);
+        }
+    }
+    Ok(copies.into_values().collect())
+}
+
+async fn in_every_region(
+    handler: &GenericCloudHandler,
+    module: &ModuleResp,
+    all_regions: &[String],
+    pull: bool,
+) -> Result<(), ModuleError> {
     let mut packages = locked_packages(module);
     packages.sort_by(|a, b| a.digest.cmp(&b.digest));
     packages.dedup_by(|a, b| a.digest == b.digest);
@@ -395,7 +444,7 @@ pub async fn mirror_locked_packages(
     let mut copies: BTreeMap<String, MirrorCopy> = BTreeMap::new();
     for region in all_regions {
         let region_handler = handler.copy_with_region(region).await;
-        mirror_in_region(&region_handler, region, &packages, &mut copies).await?;
+        mirror_in_region(&region_handler, region, &packages, &mut copies, pull).await?;
     }
     Ok(())
 }
@@ -405,6 +454,7 @@ async fn mirror_in_region(
     region: &str,
     packages: &[LockedPackage],
     copies: &mut BTreeMap<String, MirrorCopy>,
+    pull: bool,
 ) -> Result<(), ModuleError> {
     for package in packages {
         let mirrored = handler
@@ -422,6 +472,12 @@ async fn mirror_in_region(
                 package.source.raw, package.digest
             );
             continue;
+        }
+        if !pull {
+            return Err(ModuleError::ValidationError(format!(
+                "{} ({}) is not in the mirror in region {region}, and no copy of it was sent",
+                package.source.raw, package.digest
+            )));
         }
         if !copies.contains_key(&package.digest) {
             let copy = pull_mirror_copy(&package.source, &package.digest).await?;
@@ -575,7 +631,7 @@ mod tests {
         let handler = GenericCloudHandler::with_provider(Arc::new(mock), None);
 
         let mut copies = BTreeMap::from([(copy.record.digest.clone(), copy.clone())]);
-        mirror_in_region(&handler, "eu-north-1", &[package(&copy)], &mut copies)
+        mirror_in_region(&handler, "eu-north-1", &[package(&copy)], &mut copies, true)
             .await
             .unwrap();
 
@@ -616,8 +672,51 @@ mod tests {
             "eu-north-1",
             &[package(&copy)],
             &mut BTreeMap::new(),
+            true,
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_api_refuses_a_package_it_was_sent_no_copy_of_instead_of_pulling_it() {
+        let copy = copy();
+        let mut mock = TestCloudProvider::new();
+        mock.expect_get_mirror_record().returning(|_| Ok(None));
+        mock.expect_upload_file_base64().never();
+        mock.expect_transact_write().never();
+        let handler = GenericCloudHandler::with_provider(Arc::new(mock), None);
+
+        // The registry is fictional, so a pull would fail differently.
+        let error = mirror_in_region(
+            &handler,
+            "eu-north-1",
+            &[package(&copy)],
+            &mut BTreeMap::new(),
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("no copy of it was sent"), "{error}");
+    }
+
+    #[test]
+    fn a_copy_takes_the_objects_it_names_from_uploads() {
+        let copy = copy();
+        let payload = mirror_payload(std::slice::from_ref(&copy));
+
+        assert_eq!(
+            uploaded_objects(Some(&payload)),
+            copy.objects.keys().cloned().collect::<Vec<_>>()
+        );
+        let copies = mirror_copies_from_payload(Some(&payload), &copy.objects).unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].objects, copy.objects);
+
+        let error = mirror_copies_from_payload(Some(&payload), &BTreeMap::new())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("was not uploaded"), "{error}");
     }
 }

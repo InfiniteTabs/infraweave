@@ -196,6 +196,19 @@ impl CloudProvider for AwsCloudProvider {
             .map(String::from)
             .ok_or_else(|| anyhow::anyhow!("URL not found in response"))
     }
+    async fn generate_presigned_upload_url(
+        &self,
+        key: &str,
+        bucket: &str,
+    ) -> Result<String, anyhow::Error> {
+        let event = env_defs::generate_presigned_upload_url_event(key, bucket);
+        let response = self.run_function(&event).await?;
+
+        response.payload["url"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| anyhow::anyhow!("URL not found in response"))
+    }
     async fn upload_file_base64(
         &self,
         key: &str,
