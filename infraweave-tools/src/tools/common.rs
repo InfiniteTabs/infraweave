@@ -153,6 +153,76 @@ pub fn utc_timestamp(epoch_ms: u128) -> String {
     )
 }
 
+/// Callers pass the display name a listing shows as often as the id; the API knows only the id.
+pub fn canonical_id(given: &str) -> String {
+    given.trim().to_lowercase()
+}
+
+/// The error for a lookup that found nothing. It leads with `no_versions`, which says why (and
+/// suffices when `given` is itself in the catalog), then names the near misses the catalog has.
+pub async fn no_such_published(
+    ctx: &ToolContext,
+    listing_path: &str,
+    given: &str,
+    no_versions: String,
+) -> anyhow::Error {
+    let wanted = canonical_id(given);
+    // Deprecated entries count: a module with only deprecated versions is not a near miss.
+    let listing = format!(
+        "{listing_path}{}include_deprecated=true",
+        if listing_path.contains('?') { '&' } else { '?' }
+    );
+    let entries: Vec<env_defs::ModuleResp> = match get_all_pages(ctx, &listing).await {
+        Ok((rows, _)) => serde_json::from_value(Value::Array(rows)).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+
+    if entries
+        .iter()
+        .any(|entry| entry.module.to_lowercase() == wanted)
+    {
+        return anyhow!(no_versions);
+    }
+    let lead = no_versions.trim_end_matches('.');
+
+    let mut near: Vec<String> = entries
+        .iter()
+        .filter(|entry| {
+            let id = entry.module.to_lowercase();
+            let name = entry.module_name.to_lowercase();
+            id.contains(&wanted)
+                || wanted.contains(&id)
+                || name.contains(&wanted)
+                || wanted.contains(&name)
+        })
+        .map(|entry| format!("`{}` on track `{}`", entry.module, entry.track))
+        .collect();
+    near.sort();
+    near.dedup();
+
+    if near.is_empty() {
+        let mut available: Vec<String> = entries
+            .iter()
+            .map(|entry| format!("`{}`", entry.module))
+            .collect();
+        available.sort();
+        available.dedup();
+        return anyhow!(
+            "{lead}. The catalog has: {}",
+            if available.is_empty() {
+                "nothing".to_string()
+            } else {
+                available.join(", ")
+            }
+        );
+    }
+
+    anyhow!(
+        "{lead}. Did you mean {}? Use the backticked id from a listing, not the display name.",
+        near.join(", ")
+    )
+}
+
 /// Pages a list route reads before stopping and saying the result is incomplete.
 pub const MAX_LIST_PAGES: usize = 20;
 

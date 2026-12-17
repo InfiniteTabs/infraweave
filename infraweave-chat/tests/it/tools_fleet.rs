@@ -73,6 +73,7 @@ async fn list_modules_can_include_deprecated_and_marks_them() {
 async fn describe_module_says_to_include_deprecated_when_no_version_is_left() {
     let result = scenario("describe legacybucket")
         .with_api_route("/api/v1/modules/versions/stable/legacybucket", json!([]))
+        .with_api_route("/api/v1/modules?include_deprecated=true", json!([]))
         .with_script(call("describe_module", json!({ "module": "legacybucket" })))
         .run()
         .await;
