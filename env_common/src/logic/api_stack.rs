@@ -399,6 +399,8 @@ pub async fn build_stack(
         .await
         .map_err(|e| anyhow!("{e}"))?;
 
+    env_utils::start_from_checked_in_lock(Path::new(manifest_path), &output_dir)
+        .map_err(|e| anyhow!("Failed to copy the stack's lock file: {e}"))?;
     // Create lock-file
     let lock_result = run_terraform_provider_lock(&output_dir, generate_sbom)
         .await
@@ -628,6 +630,8 @@ pub async fn publish_stack(
     mut stack_module: ModuleResp,
     stack_zip: Vec<u8>,
 ) -> anyhow::Result<(), ModuleError> {
+    env_utils::check_provider_registries(&stack_module.tf_lock_providers)
+        .map_err(ModuleError::ValidationError)?;
     println!(
         "Publishing stack {}",
         stack_module.manifest.metadata.name.clone()

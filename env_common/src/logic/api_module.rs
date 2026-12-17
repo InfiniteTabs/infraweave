@@ -100,6 +100,8 @@ pub async fn build_module(
         &calls.packages,
     )
     .await?;
+    env_utils::start_from_checked_in_lock(Path::new(manifest_path), temp_dir_path)
+        .map_err(|e| ModuleError::Other(anyhow!("Failed to copy the module's lock file: {e}")))?;
     let lock_result = run_terraform_provider_lock(&temp_dir_path, generate_sbom).await?; // runs docker
 
     tokio::fs::write(
@@ -267,6 +269,8 @@ pub async fn build_module(
 
     let tf_lock_providers: Vec<TfLockProvider> =
         get_providers_from_lockfile(&get_terraform_lockfile(&zip_file).unwrap()).unwrap();
+    env_utils::check_provider_registries(&tf_lock_providers)
+        .map_err(ModuleError::ValidationError)?;
 
     let infraweave_version =
         std::env::var("VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
