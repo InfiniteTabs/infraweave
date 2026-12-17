@@ -106,10 +106,13 @@ impl Fixture {
         join_all(self.modules().iter().map(|chain| async move {
             for (module, version) in chain.iter() {
                 let path = fixtures_dir.join("modules").join(module);
-                let (built, zip) = env_common::build_module(handler, path.to_str().unwrap(), false)
-                    .await
-                    .unwrap_or_else(|e| panic!("Failed to build module {module}@{version}: {e:?}"));
-                env_common::publish_module(handler, Some(version), "dev", built, zip)
+                let (built, zip, mirror) =
+                    env_common::build_module(handler, path.to_str().unwrap(), false)
+                        .await
+                        .unwrap_or_else(|e| {
+                            panic!("Failed to build module {module}@{version}: {e:?}")
+                        });
+                env_common::publish_module(handler, Some(version), "dev", built, zip, mirror)
                     .await
                     .unwrap_or_else(|e| {
                         panic!("Failed to publish module {module}@{version}: {e:?}")

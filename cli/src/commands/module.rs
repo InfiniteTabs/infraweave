@@ -97,7 +97,7 @@ pub async fn handle_publish(
 ) {
     let handler = &current_region_handler().await;
     match build_module(handler, path, generate_sbom).await {
-        Ok((module, zip)) => {
+        Ok((module, zip, mirror)) => {
             println!("Built module");
             let mut module = module;
             module.revision = revision.map(str::to_string);
@@ -107,7 +107,7 @@ pub async fn handle_publish(
                 whoami::hostname().unwrap_or_else(|_| "<unknown>".to_string()),
                 comment.unwrap_or_else(|| "")
             ));
-            match publish_module(handler, version, track, module, zip).await {
+            match publish_module(handler, version, track, module, zip, mirror).await {
                 Ok(_) => println!("Published module"),
                 Err(ModuleError::ModuleVersionExists(_, error)) => {
                     error!("Module already exists, exiting with error: {}", error);
@@ -129,7 +129,7 @@ pub async fn handle_publish(
 pub async fn handle_check(path: &str, generate_sbom: bool) {
     const REQUIRED_CONTENT: &str = "Y";
     match build_module(&current_region_handler().await, path, generate_sbom).await {
-        Ok((module_resp, _)) => {
+        Ok((module_resp, _, _)) => {
             println!(
                 "Module \"{}\" @ {} builds",
                 module_resp.manifest.metadata.name, path

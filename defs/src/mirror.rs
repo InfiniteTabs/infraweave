@@ -1,21 +1,26 @@
 use serde::{Deserialize, Serialize};
 
-/// What the mirror holds of one OCI module package, stored once per region
-/// under `MIRROR#<digest>` the first time a stack is published with it.
-///
-/// Every object it names is stored under `mirror/sha256/<hex>` by its own
-/// digest, exactly as the registry served it, so the copy can be verified,
-/// and pushed to a registry again, without the original registry.
+/// One module fetched from outside the catalog (OCI, git, archive or registry), stored once per
+/// region under `MIRROR#<digest>`. An OCI package is kept exactly as served, so it can be verified
+/// and pushed again without the original registry; anything else as a zip of the fetched tree.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MirrorRecord {
-    /// The package's manifest digest, `sha256:<hex>`.
+    /// The OCI package's manifest digest, or the zip's, `sha256:<hex>`.
     pub digest: String,
-    /// The address it was first pulled from, as written.
+    /// `oci`, `git`, `archive` or `registry`.
+    #[serde(default = "oci_kind")]
+    pub kind: String,
+    /// The address it was first fetched from, as written.
     pub source: String,
+    /// The host it was fetched from.
     pub registry: String,
     pub repository: String,
-    /// The module zip: the manifest's one `archive/zip` layer.
+    /// What the address resolved to: the OCI tag (its digest is `digest`), a git commit or a
+    /// registry version. Empty for an archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    /// The module zip: the manifest's `archive/zip` layer, or `digest` itself for a zip.
     pub layer_digest: String,
     pub size: u64,
     /// Signatures, attestations and other artifacts that referred to the package when mirrored.
@@ -34,6 +39,10 @@ pub struct MirroredArtifact {
     pub kind: String,
     /// The config and layer blobs its manifest names.
     pub blobs: Vec<String>,
+}
+
+fn oci_kind() -> String {
+    "oci".to_string()
 }
 
 /// The partition key of the record for a package with this manifest digest.

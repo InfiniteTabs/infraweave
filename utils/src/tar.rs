@@ -39,6 +39,14 @@ pub fn zip_bytes_to_targz(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().expect("Failed to finish GzEncoder")
 }
 
+/// Entries that would land outside `target` are refused, as `tar` does.
+pub fn unpack_targz_to(targz: &[u8], target: &std::path::Path) -> Result<(), anyhow::Error> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(targz));
+    archive.set_preserve_permissions(false);
+    archive.unpack(target)?;
+    Ok(())
+}
+
 pub fn targz_to_zip_bytes(targz: &[u8]) -> Vec<u8> {
     // Decompress the .tar.gz, then repackage the tar entries into a .zip archive
     use flate2::read::GzDecoder;
