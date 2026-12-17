@@ -85,6 +85,12 @@ pub enum ModuleError {
     #[error("Invalid reference \"{0}\", did you mean \"{1}\"")]
     InvalidReference(String, String),
 
+    #[error("Failed to read the terraform in this stack: {0}")]
+    HclStackParseError(String),
+
+    #[error("This stack has errors:\n{0}")]
+    HclStackInvalid(String),
+
     #[error("Failed to publish module: {0}")]
     PublishError(String),
 

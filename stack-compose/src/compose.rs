@@ -107,6 +107,10 @@ pub struct ResolvedModule {
     pub environment_variables: Vec<String>,
     #[serde(default)]
     pub output_details: BTreeMap<String, OutputDetail>,
+    /// The vendored copy's path relative to the root when it is not `./<module_name>-<version>`;
+    /// OCI packages are stored by digest (see [`crate::OciSource::vendor_path`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_path: Option<String>,
 }
 
 /// What the catalog records about an output beyond its name.
@@ -120,7 +124,9 @@ pub struct OutputDetail {
 
 impl ResolvedModule {
     pub fn vendor_dir(&self) -> String {
-        format!("./{}-{}", self.module_name, self.version)
+        self.vendor_path
+            .clone()
+            .unwrap_or_else(|| format!("./{}-{}", self.module_name, self.version))
     }
 
     pub fn is_stack(&self) -> bool {
@@ -590,6 +596,7 @@ mod tests {
 
     fn bucket() -> ResolvedModule {
         ResolvedModule {
+            vendor_path: None,
             kind: ModuleKind::Module,
             environment_variables: vec![],
             output_details: Default::default(),
@@ -608,6 +615,7 @@ mod tests {
 
     fn queue() -> ResolvedModule {
         ResolvedModule {
+            vendor_path: None,
             kind: ModuleKind::Module,
             environment_variables: vec![],
             output_details: Default::default(),

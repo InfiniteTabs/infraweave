@@ -17,6 +17,7 @@ use hcl::{Expression, Identifier, Value as HclValue};
 use log::{debug, info};
 use regex::Regex;
 use serde_json::Value as JsonValue;
+use stack_compose::AuthoringMode;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
@@ -37,6 +38,7 @@ pub struct ModuleStackData {
     tf_providers: Vec<ProviderResp>,
 }
 
+use crate::logic::stack_hcl::{build_stack_hcl, compose_stack_directory, detect_authoring_mode};
 use crate::{
     errors::ModuleError,
     interface::GenericCloudHandler,
@@ -59,7 +61,12 @@ pub async fn build_stack(
     generate_sbom: bool,
     output_path: Option<String>,
 ) -> anyhow::Result<(ModuleResp, Vec<u8>), ModuleError> {
-    println!("Building stack from {}", manifest_path);
+    let (authoring_mode, reason) = detect_authoring_mode(Path::new(manifest_path))?;
+    println!("Building stack from {} ({})", manifest_path, reason);
+
+    if authoring_mode == AuthoringMode::OpenTofu {
+        return build_stack_hcl(handler, manifest_path, generate_sbom, output_path).await;
+    }
 
     let mut stack_manifest = get_stack_manifest(manifest_path);
 
@@ -417,42 +424,7 @@ pub async fn build_stack(
         .iter()
         .map(TfOutput::from_block)
         .collect::<Result<Vec<_>, _>>()?;
-    let tf_required_providers = tf_provider_mgmt
-        .terraform()
-        .clone()
-        .iter()
-        .flat_map(|b| b.body().blocks())
-        .filter(|b| b.identifier() == "required_providers")
-        .flat_map(|b| b.body().attributes())
-        .map(|a| {
-            if let Expression::Object(map) = a.expr() {
-                let source = match map
-                    .get(&hcl::ObjectKey::Identifier(
-                        Identifier::new("source").unwrap(),
-                    ))
-                    .unwrap()
-                {
-                    Expression::String(val) => val.to_string(),
-                    _ => panic!("Missing source for required_provider \"{}\"", a.key()),
-                };
-                let version = match map
-                    .get(&hcl::ObjectKey::Identifier(
-                        Identifier::new("version").unwrap(),
-                    ))
-                    .unwrap()
-                {
-                    Expression::String(val) => val.to_string(),
-                    _ => panic!("Missing version for required_provider \"{}\"", a.key()),
-                };
-                return TfRequiredProvider {
-                    name: a.key().to_string(),
-                    version,
-                    source,
-                };
-            }
-            panic!("required_provider {} has and incorrect body", a.key())
-        })
-        .collect::<Vec<TfRequiredProvider>>();
+    let tf_required_providers = collect_required_providers(&tf_provider_mgmt);
     let tf_lock_providers = get_providers_from_lockfile(&lock_result.lockfile).unwrap();
     let providers: Vec<Provider> = stack_providers
         .iter()
@@ -798,35 +770,19 @@ pub async fn publish_stack(
     Ok(())
 }
 
-fn validate_stack_name(stack_manifest: &StackManifest) -> anyhow::Result<(), ModuleError> {
-    let name = stack_manifest.metadata.name.clone();
-    let stack_name = stack_manifest.spec.stack_name.clone();
-    let re = Regex::new(r"^[a-z][a-z0-9]+$").unwrap();
-    if !re.is_match(&name) {
-        return Err(ModuleError::ValidationError(format!(
-            "The name {} must only use lowercase characters and numbers.",
-            name,
-        )));
-    }
-    if !stack_name.chars().next().unwrap().is_uppercase() {
-        return Err(ModuleError::ValidationError(format!(
-            "The stackName {} must start with an uppercase character.",
-            stack_name
-        )));
-    }
-    if !stack_name.chars().all(|c| c.is_alphanumeric()) {
-        return Err(ModuleError::ValidationError(format!(
-            "The stackName {} must only contain alphanumeric characters (no hyphens, underscores, or special characters).",
-            stack_name
-        )));
-    }
-    if stack_name.to_lowercase() != name {
-        return Err(ModuleError::ValidationError(format!(
-            "The name {} must exactly match lowercase of the stackName specified under spec {}.",
-            name, stack_name
-        )));
-    }
-    Ok(())
+pub(crate) fn validate_stack_name(
+    stack_manifest: &StackManifest,
+) -> anyhow::Result<(), ModuleError> {
+    use stack_compose::manifest::{
+        check_display_name, check_metadata_name, check_name_consistency,
+    };
+    use stack_compose::ManifestKind::Stack;
+    let name = &stack_manifest.metadata.name;
+    let stack_name = &stack_manifest.spec.stack_name;
+    check_metadata_name(Stack, name)
+        .and_then(|()| check_display_name(Stack, stack_name))
+        .and_then(|()| check_name_consistency(Stack, name, stack_name))
+        .map_err(ModuleError::ValidationError)
 }
 
 /// Server-side publish: validates version ordering and name uniqueness, then uploads to all regions.
@@ -1017,15 +973,11 @@ pub async fn deprecate_stack(
     Ok(())
 }
 
-fn validate_stack_kind(stack_manifest: &StackManifest) -> anyhow::Result<(), ModuleError> {
-    let kind = stack_manifest.kind.clone();
-    if kind != "Stack" {
-        return Err(ModuleError::ValidationError(format!(
-            "The kind field in stack.yaml must be 'Stack', but found '{}'.",
-            kind
-        )));
-    }
-    Ok(())
+pub(crate) fn validate_stack_kind(
+    stack_manifest: &StackManifest,
+) -> anyhow::Result<(), ModuleError> {
+    stack_compose::manifest::check_kind(stack_compose::ManifestKind::Stack, &stack_manifest.kind)
+        .map_err(ModuleError::ValidationError)
 }
 
 pub async fn get_stack_preview(
@@ -1033,6 +985,12 @@ pub async fn get_stack_preview(
     manifest_path: &String,
 ) -> anyhow::Result<String, anyhow::Error> {
     println!("Preview stack from {}", manifest_path);
+
+    let (authoring_mode, _) = detect_authoring_mode(Path::new(manifest_path))?;
+    if authoring_mode == AuthoringMode::OpenTofu {
+        let composed = compose_stack_directory(handler, Path::new(manifest_path)).await?;
+        return Ok(composed.composition.render()?);
+    }
 
     let claims = get_claims_in_stack(manifest_path)?;
     let claim_modules = get_modules_in_stack(handler, &claims).await;
@@ -1049,7 +1007,48 @@ pub async fn get_stack_preview(
     Ok(tf_content)
 }
 
-fn get_stack_manifest(manifest_path: &str) -> StackManifest {
+pub(crate) fn collect_required_providers(
+    tf_provider_mgmt: &TfProviderMgmt,
+) -> Vec<TfRequiredProvider> {
+    tf_provider_mgmt
+        .terraform()
+        .clone()
+        .iter()
+        .flat_map(|b| b.body().blocks())
+        .filter(|b| b.identifier() == "required_providers")
+        .flat_map(|b| b.body().attributes())
+        .map(|a| {
+            if let Expression::Object(map) = a.expr() {
+                let source = match map
+                    .get(&hcl::ObjectKey::Identifier(
+                        Identifier::new("source").unwrap(),
+                    ))
+                    .unwrap()
+                {
+                    Expression::String(val) => val.to_string(),
+                    _ => panic!("Missing source for required_provider \"{}\"", a.key()),
+                };
+                let version = match map
+                    .get(&hcl::ObjectKey::Identifier(
+                        Identifier::new("version").unwrap(),
+                    ))
+                    .unwrap()
+                {
+                    Expression::String(val) => val.to_string(),
+                    _ => panic!("Missing version for required_provider \"{}\"", a.key()),
+                };
+                return TfRequiredProvider {
+                    name: a.key().to_string(),
+                    version,
+                    source,
+                };
+            }
+            panic!("required_provider {} has and incorrect body", a.key())
+        })
+        .collect::<Vec<TfRequiredProvider>>()
+}
+
+pub(crate) fn get_stack_manifest(manifest_path: &str) -> StackManifest {
     println!("Reading stack manifest in {}", manifest_path);
     let stack_yaml_path = Path::new(manifest_path).join("stack.yaml");
     let manifest =
@@ -1463,7 +1462,7 @@ variable "{}" {{
     )
 }
 
-fn generate_dependency_map(
+pub(crate) fn generate_dependency_map(
     variable_collection: &HashMap<String, TfVariable>,
     output_collection: &HashMap<String, TfOutput>,
 ) -> Result<HashMap<String, String>, ModuleError> {
@@ -1585,7 +1584,7 @@ fn get_output_name(claim_name: &str, output_name: &str) -> String {
     format!("{}__{}", to_snake_case(claim_name), output_name)
 }
 
-fn collect_module_outputs(
+pub(crate) fn collect_module_outputs(
     claim_modules: &Vec<(DeploymentManifest, ModuleResp)>,
 ) -> HashMap<String, TfOutput> {
     let mut outputs = HashMap::new();
@@ -1608,7 +1607,7 @@ fn collect_module_variables(
 }
 
 // Create list of all variables from all modules, including stack-level variables
-fn collect_module_variables_with_stack(
+pub(crate) fn collect_module_variables_with_stack(
     claim_modules: &[(DeploymentManifest, ModuleResp)],
     stack_variable_definitions: Option<&Vec<TfVariable>>,
 ) -> HashMap<String, TfVariable> {
