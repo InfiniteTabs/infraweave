@@ -18,6 +18,85 @@ pub(crate) struct DeprecateModuleBody {
     message: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct PromoteBody {
+    to_track: String,
+    to_version: String,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+async fn promote(
+    mode: AuthMode,
+    headers: HeaderMap,
+    kind: &str,
+    track: String,
+    name: String,
+    version: String,
+    body: PromoteBody,
+) -> Response {
+    // Promoting publishes on the track it promotes to.
+    if let Err(e) = ensure_publish_access(mode, &headers, kind, &name, Some(&body.to_track)).await {
+        return e.into_response();
+    }
+    handle_result(
+        handlers::promote(&json!({
+            "kind": kind,
+            "name": name,
+            "track": track,
+            "version": version,
+            "to_track": body.to_track,
+            "to_version": body.to_version,
+            "comment": body.comment,
+        }))
+        .await,
+    )
+    .await
+    .into_response()
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    post,
+    path = "/api/v1/module/{track}/{module}/{version}/promote",
+    tag = "publish",
+    params(
+        ("track" = String, Path, description = "Track the version is on"),
+        ("module" = String, Path, description = "Module name"),
+        ("version" = String, Path, description = "Module version")
+    ),
+    request_body = serde_json::Value,
+    responses((status = 200, description = "Module promoted, as it is, to `to_version` on `to_track`"))
+))]
+pub(crate) async fn promote_module(
+    mode: AuthMode,
+    headers: HeaderMap,
+    Path((track, module, version)): Path<(String, String, String)>,
+    Json(body): Json<PromoteBody>,
+) -> Response {
+    promote(mode, headers, "module", track, module, version, body).await
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    post,
+    path = "/api/v1/stack/{track}/{stack}/{version}/promote",
+    tag = "publish",
+    params(
+        ("track" = String, Path, description = "Track the version is on"),
+        ("stack" = String, Path, description = "Stack name"),
+        ("version" = String, Path, description = "Stack version")
+    ),
+    request_body = serde_json::Value,
+    responses((status = 200, description = "Stack promoted, as it is, to `to_version` on `to_track`"))
+))]
+pub(crate) async fn promote_stack(
+    mode: AuthMode,
+    headers: HeaderMap,
+    Path((track, stack, version)): Path<(String, String, String)>,
+    Json(body): Json<PromoteBody>,
+) -> Response {
+    promote(mode, headers, "stack", track, stack, version, body).await
+}
+
 #[cfg_attr(feature = "swagger", utoipa::path(
     put,
     path = "/api/v1/module/{track}/{module}/{version}/deprecate",

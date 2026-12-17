@@ -1260,6 +1260,9 @@ pub async fn promote_module(
             {
                 Ok(None) => {
                     let mut to_module_resp = from_module_resp.clone();
+                    // The zip keeps the directory it was built with, which older records only
+                    // imply by their version.
+                    to_module_resp.module_path = Some(from_module_resp.module_path());
                     to_module_resp.track = to_track.to_string();
                     to_module_resp.version = to_version.to_string();
                     to_module_resp.track_version = format!(

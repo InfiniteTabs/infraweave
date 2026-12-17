@@ -525,6 +525,51 @@ pub async fn get_deployment_graph(payload: &Value) -> Result<Response> {
     .await
 }
 
+/// Promotes a published module or stack to another track, as it is.
+pub async fn promote(payload: &Value) -> Result<Value> {
+    use env_common::interface::GenericCloudHandler;
+    use env_common::logic::{promote_module, promote_stack};
+
+    let kind = get_param!(payload, "kind");
+    let name = get_param!(payload, "name");
+    let track = get_param!(payload, "track");
+    let version = get_param!(payload, "version");
+    let to_track = get_param!(payload, "to_track");
+    let to_version = get_param!(payload, "to_version");
+    let comment = payload["comment"].as_str();
+
+    let handler = GenericCloudHandler::default().await;
+    with_publish_scope(
+        kind.to_string(),
+        name.to_string(),
+        Some(to_track.to_string()),
+        async {
+            match kind {
+                "module" => {
+                    promote_module(
+                        &handler, name, version, track, to_version, to_track, comment,
+                    )
+                    .await?
+                }
+                "stack" => {
+                    promote_stack(
+                        &handler, name, version, track, to_version, to_track, comment,
+                    )
+                    .await?
+                }
+                other => return Err(anyhow!("cannot promote a {other}")),
+            }
+            Ok(json!({
+                "success": true,
+                "version": to_version,
+                "track": to_track,
+                "message": format!("{name} {version} is now {to_version} on {to_track}")
+            }))
+        },
+    )
+    .await
+}
+
 pub async fn deprecate_module(payload: &Value) -> Result<Value> {
     use env_common::interface::GenericCloudHandler;
     use env_common::logic::deprecate_module as deprecate_module_impl;

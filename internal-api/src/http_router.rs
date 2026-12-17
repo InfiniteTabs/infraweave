@@ -97,6 +97,8 @@ use utoipa_swagger_ui::SwaggerUi;
         crate::publish_routes::publish_policy,
         crate::publish_routes::deprecate_module,
         crate::publish_routes::deprecate_stack,
+        crate::publish_routes::promote_module,
+        crate::publish_routes::promote_stack,
     ),
     tags(
         (name = "meta", description = "Service metadata and region discovery"),
@@ -291,6 +293,15 @@ pub fn create_router_with_auth(auth: AuthMode) -> Router {
         .route(
             "/api/v1/stack/{track}/{stack}/{version}/deprecate",
             put(deprecate_stack),
+        )
+        // Promotion: a published version onto another track, as it is
+        .route(
+            "/api/v1/module/{track}/{module}/{version}/promote",
+            post(crate::publish_routes::promote_module),
+        )
+        .route(
+            "/api/v1/stack/{track}/{stack}/{version}/promote",
+            post(crate::publish_routes::promote_stack),
         )
         // Module publish route - accepts pre-built modules
         .route("/api/v1/module/publish", post(publish_module))
