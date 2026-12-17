@@ -14,7 +14,7 @@ use env_utils::{
 };
 use futures::stream::{self, StreamExt};
 use hcl::{Expression, Identifier, Value as HclValue};
-use log::{debug, info};
+use log::{debug, info, warn};
 use regex::Regex;
 use serde_json::Value as JsonValue;
 use stack_compose::AuthoringMode;
@@ -489,20 +489,7 @@ pub async fn build_stack(
         api_version: stack_manifest.api_version.clone(),
     };
 
-    let stack_data = Some(env_defs::ModuleStackData {
-        modules: claim_modules
-            .iter()
-            .map(|(_d, m)| env_defs::StackModule {
-                module: m.module.clone(),
-                version: m.version.clone(),
-                track: m.track.clone(),
-                s3_key: m.s3_key.clone(),
-                source: None,
-                digest: m.digest.clone(),
-                path: None,
-            })
-            .collect(),
-    });
+    let stack_data = Some(claims_stack_data(&claim_modules));
 
     let stack_manifest_clone = stack_manifest.clone();
     let cpu = stack_manifest_clone
@@ -598,6 +585,39 @@ fn update_source(
     new_block
 }
 
+/// Each under its claim's name, which is its label in the root module.
+pub(crate) fn claims_stack_data(
+    claim_modules: &[(DeploymentManifest, ModuleResp)],
+) -> env_defs::ModuleStackData {
+    env_defs::ModuleStackData {
+        modules: claim_modules
+            .iter()
+            .map(|(d, m)| env_defs::StackModule {
+                module: m.module.clone(),
+                version: m.version.clone(),
+                track: m.track.clone(),
+                s3_key: m.s3_key.clone(),
+                source: None,
+                digest: m.digest.clone(),
+                path: Some(d.metadata.name.clone()),
+            })
+            .collect(),
+    }
+}
+
+fn report_comparison(latest: Option<&ModuleResp>, module: &ModuleResp) {
+    let Some(latest) = latest else {
+        return;
+    };
+    let report = crate::logic::stack_compare::stack_comparison(latest, module);
+    if crate::logic::stack_compare::stack_differences(latest, module).is_empty() {
+        println!("{report}");
+    } else {
+        warn!("{report}");
+        println!("Warning: {report}");
+    }
+}
+
 pub async fn publish_stack(
     handler: &GenericCloudHandler,
     version_arg: Option<&str>,
@@ -667,7 +687,7 @@ pub async fn publish_stack(
         )
         .await
         {
-            Ok(_) => (),
+            Ok(latest) => report_comparison(latest.as_ref(), &stack_module),
             Err(error) => {
                 println!("{}", error);
                 std::process::exit(1);
@@ -687,6 +707,20 @@ pub async fn publish_stack(
 
     // HTTP API mode: send built stack to server for upload/storage only
     if http_client::is_http_mode_enabled() {
+        if !stack_module.version.starts_with("0.0.0") {
+            match http_client::http_get_latest_stack_version(
+                &stack_module.track,
+                &stack_module.module,
+            )
+            .await
+            {
+                Ok(latest) => report_comparison(latest.as_ref(), &stack_module),
+                Err(e) => println!(
+                    "Warning: could not compare with the newest version on {}: {e}",
+                    stack_module.track
+                ),
+            }
+        }
         info!("HTTP mode: Sending built stack to API for upload and storage");
         let module_json = serde_json::to_value(&stack_module)
             .map_err(|e| ModuleError::PublishError(format!("Failed to serialize stack: {}", e)))?;
