@@ -1,16 +1,19 @@
 //! InfraWeave MCP server.
 //!
 //! Stdio MCP server that exposes the curated `infraweave-tools` registry to
-//! IDE clients (Claude Desktop, VS Code, Cline, ...).
-//!
-//! Architecture (refactored from the OpenAPI auto-generation it used to do):
+//! IDE clients and coding agents (Claude Code, Codex, Claude Desktop, VS Code, Cline, ...).
 //!
 //! ```text
-//! IDE -- stdio JSON-RPC --> infraweave-mcp -- HTTPS+JWT --> internal-api
+//! agent -- stdio JSON-RPC --> infraweave-mcp -- HTTPS+JWT --> internal-api
+//!                                    |
+//!                                    +-- *.tf in the module directory
 //! ```
+//!
+//! Given a module directory, it also serves the authoring tools, which write its `.tf` files
+//! through `stack-compose` just as the builder page does.
 
 use anyhow::{anyhow, Context, Result};
-use infraweave_tools::{registry, ApiClient, Tool, ToolContext};
+use infraweave_tools::{authoring_tools, registry, ApiClient, Draft, Tool, ToolContext};
 use rmcp::{
     handler::server::ServerHandler,
     model::{
@@ -22,15 +25,29 @@ use rmcp::{
     ErrorData as McpError, ServiceExt,
 };
 use serde_json::Value;
+use stack_compose::ComposeConfig;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+#[derive(Clone, Default)]
+pub struct Options {
+    /// `None` serves the read tools alone: a tool that can only fail teaches an agent to retry it.
+    pub module_dir: Option<PathBuf>,
+}
+
+/// Run the MCP server on stdio with the read tools alone.
+pub async fn run() -> Result<()> {
+    run_with(Options::default()).await
+}
 
 /// Run the MCP server on stdio. Blocks until the client disconnects.
-pub async fn run() -> Result<()> {
+pub async fn run_with(options: Options) -> Result<()> {
     eprintln!("=== InfraWeave MCP Server ===");
 
     let (endpoint, token) = load_endpoint_and_token()?;
     eprintln!("[MCP] api endpoint: {endpoint}");
 
-    let api = ApiClient::new(endpoint, token).context("could not build API client")?;
+    let api = ApiClient::new(&endpoint, token).context("could not build API client")?;
 
     let mut tool_ctx = ToolContext::new(api);
     if let Ok(p) = std::env::var("INFRAWEAVE_DEFAULT_PROJECT") {
@@ -46,10 +63,44 @@ pub async fn run() -> Result<()> {
         tool_ctx = tool_ctx.with_track(t);
     }
 
-    let tools = registry();
-    eprintln!("[MCP] {} tools registered", tools.len());
+    let mut tools = registry();
 
-    let handler = InfraWeaveServer { tool_ctx, tools };
+    // The same registry host the builder page derives, so both write the same `source`.
+    if let Some(dir) = &options.module_dir {
+        let draft = Draft::in_directory(dir, ComposeConfig::for_api_endpoint(&endpoint))
+            .with_context(|| format!("could not open `{}` as a module", dir.display()))?;
+        let open: Vec<String> = draft.files().into_iter().map(|file| file.name).collect();
+        eprintln!(
+            "[MCP] editing {} ({})",
+            dir.display(),
+            if open.is_empty() {
+                "no .tf files yet".to_string()
+            } else {
+                open.join(", ")
+            }
+        );
+        tool_ctx = tool_ctx.with_draft(draft);
+        tools.extend(authoring_tools());
+    }
+
+    let writes: BTreeSet<String> = tools
+        .iter()
+        .filter(|tool| tool.writes())
+        .map(|tool| tool.def().name.to_string())
+        .collect();
+
+    eprintln!(
+        "[MCP] {} tools registered, {} of which write",
+        tools.len(),
+        writes.len()
+    );
+
+    let handler = InfraWeaveServer {
+        tool_ctx,
+        tools,
+        writes,
+        editing: options.module_dir.clone(),
+    };
 
     let transport = (tokio::io::stdin(), tokio::io::stdout());
     eprintln!("=== Server Ready ===");
@@ -112,6 +163,33 @@ fn load_endpoint_and_token() -> Result<(String, String)> {
 struct InfraWeaveServer {
     tool_ctx: ToolContext,
     tools: Vec<Box<dyn Tool>>,
+    writes: BTreeSet<String>,
+    editing: Option<PathBuf>,
+}
+
+impl InfraWeaveServer {
+    /// Names the open module: an agent that does not know it is editing one reads the catalog,
+    /// describes it, and stops.
+    fn instructions(&self) -> String {
+        let read = "Curated tools for inspecting InfraWeave modules, stacks, deployments, and \
+                    debugging deployment failures. Pass `project`, `region`, `environment`, or \
+                    `track` arguments where required.";
+        match &self.editing {
+            None => read.to_string(),
+            Some(dir) => format!(
+                "{read}\n\nThis server is also editing the InfraWeave module in `{}`. The \
+                 authoring tools write those `.tf` files directly: `add_module_for` adds \
+                 published infrastructure from a description of what is wanted, \
+                 `set_module_input` wires values between modules, `consolidate_inputs` collapses \
+                 several name inputs into one, `declare_output` hands values back, and \
+                 `write_module_manifest` makes the module publishable. Every \
+                 result ends with what is still wrong and what the module still needs — work \
+                 through it rather than reporting it. Building a module involves no project, \
+                 region or environment: those are chosen by whoever deploys it.",
+                dir.display()
+            ),
+        }
+    }
 }
 
 impl ServerHandler for InfraWeaveServer {
@@ -125,11 +203,7 @@ impl ServerHandler for InfraWeaveServer {
                 Implementation::new("infraweave-mcp", env!("CARGO_PKG_VERSION"))
                     .with_title("InfraWeave"),
             )
-            .with_instructions(
-                "Curated tools for inspecting InfraWeave modules, stacks, deployments, and \
-                 debugging deployment failures. Pass `project`, `region`, `environment`, or \
-                 `track` arguments where required.",
-            )
+            .with_instructions(self.instructions())
     }
 
     async fn initialize(
@@ -156,11 +230,10 @@ impl ServerHandler for InfraWeaveServer {
                 // ToolDef.input_schema is a JSON object (`{"type":"object", ...}`).
                 // rmcp wants it as a JsonObject (serde_json::Map<String, Value>).
                 let schema = def.input_schema.as_object().cloned().unwrap_or_default();
-                McpTool::new(def.name, def.description, schema).with_annotations(
-                    // All current tools are read-only inspections - flag that so
-                    // clients can surface them without confirmation prompts.
-                    ToolAnnotations::new().read_only(true),
-                )
+                // Clients skip the confirmation prompt for a read-only tool.
+                let writes = self.writes.contains(def.name);
+                McpTool::new(def.name, def.description, schema)
+                    .with_annotations(ToolAnnotations::new().read_only(!writes))
             })
             .collect();
         Ok(ListToolsResult::with_all_items(tools))

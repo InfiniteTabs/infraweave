@@ -3792,6 +3792,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "stack-compose",
  "tokio",
  "tower-http 0.6.11",
  "tracing",
@@ -3808,6 +3809,7 @@ dependencies = [
  "rmcp",
  "rustls",
  "serde_json",
+ "stack-compose",
  "tokio",
 ]
 
@@ -3822,7 +3824,12 @@ dependencies = [
  "futures",
  "reqwest 0.12.24",
  "semver",
+ "serde",
  "serde_json",
+ "serde_yaml",
+ "stack-compose",
+ "tempfile",
+ "tokio",
  "urlencoding",
  "zip",
 ]
