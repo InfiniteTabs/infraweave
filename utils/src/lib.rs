@@ -1,6 +1,7 @@
 pub mod config_path;
 mod container;
 mod deployment;
+mod digest;
 mod dir;
 mod docker_pull;
 mod file;
@@ -28,13 +29,14 @@ mod versioning;
 
 pub use container::check_for_container_runtime;
 pub use deployment::{generate_deployment_claim, generate_module_example_deployment};
+pub use digest::{sha256_digest, verify_digest};
 pub use dir::create_temp_dir;
 pub use docker_pull::{pull_image, registry_credentials};
 pub use file::{
     clean_root, copy_dir_recursive, download_zip, download_zip_to_vec, get_terraform_lockfile,
     get_terraform_tfvars, get_zip_file, get_zip_file_from_str, merge_zips, read_file_base64,
-    read_tf_directory, read_tf_files, read_tf_from_zip, store_zip_bytes, tempdir, unzip_file,
-    unzip_vec_to, ZipInput,
+    read_tf_directory, read_tf_files, read_tf_files_from_zip, read_tf_from_zip, store_zip_bytes,
+    tempdir, unzip_file, unzip_vec_to, ZipInput,
 };
 pub use general::merge_json_dicts;
 pub use json::{

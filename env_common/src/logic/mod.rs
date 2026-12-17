@@ -23,7 +23,7 @@ mod utils;
 pub use api_module::{
     build_module, compare_latest_version, deprecate_module, download_to_vec_from_modules,
     get_modules_download_url, promote_module, publish_module, publish_module_from_zip,
-    server_publish_module, upload_module, write_module_to_path,
+    server_publish_module, upload_module, verify_stored_zip, write_module_to_path,
 };
 
 pub use utils::ModuleType;
