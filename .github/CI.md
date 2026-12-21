@@ -26,10 +26,11 @@ So for **this** repo, “the main branch” is `main`. In a fork, you would add 
 
 | Workflow | Purpose |
 |----------|---------|
-| **ci.yml** | Orchestrates: version calculation → build binaries, tests, Docker, wheels → optional release. Accepts `release_branch`, `release`, `pre_release`. |
+| **ci.yml** | Orchestrates: version calculation → build binaries, tests, end-to-end tests, Docker, wheels → optional release. Accepts `release_branch`, `release`, `pre_release`. |
 | **calculate-version.yml** | Computes semantic version from tags and commits; outputs `version`, `base_tag`, `commit_count`. Uses `release_branch`. |
 | **binaries.yml** | Builds CLI binaries for targets from `vars.TARGETS` / `vars.BINARIES`. |
 | **test.yml** | Runs tests (lint, clippy, build-tests, integration). |
+| **e2e-test.yml** | Runs the end-to-end tests with the nextest archive from test.yml. |
 | **docker.yml** | Builds and optionally pushes Docker images; uses version and `release_branch`; respects `allow_push`. |
 | **wheels-maturin-action.yml** | Builds Python wheels. |
 | **release.yml** | Creates GitHub Release, uploads binaries/wheels; optionally publishes wheels to PyPI. |
@@ -147,6 +148,7 @@ The `integration-test` job in `test.yml` runs every shard once per provider (aws
 - **`TEST_SHARDS`**: a JSON array of `{ "name", "filter" }` that replaces the default shards. `filter` is a [nextest filterset](https://nexte.st/docs/filtersets/), and `name` shows up in the job name and the JUnit artifact name, so it must be unique.
   - Keep each test module (the old per-file binaries, e.g. `operator::`) in one shard. Each module seeds its shared fixture once per runner, so splitting a module repeats that work.
   - Together the filters must select every integration test exactly once. Make the last filter the complement of the others, so new modules land there.
+  - The end-to-end tests (the `e2e` test binary, see `E2E_FILTER` in `test.yml`) run in `e2e-test.yml` instead; the shards leave them out whatever their filters say.
 - **`TEST_JOBS`**: overrides the nextest `-j` (default `4` per provider). Use one job per vCPU.
 
 Example with four shards, balanced on serial test time per module from a CI run (stack ~590s, infra without deprecation ~455s, module ~350s, deprecation ~290s, runner ~255s, cli_http ~230s, operator ~175s, the rest ~20s). That gives about 660s / 590s / 455s / 660s per shard:
