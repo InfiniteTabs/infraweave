@@ -88,6 +88,11 @@ jobs:
         env:
           PROVIDER: aws
           INFRAWEAVE_INTERNAL_API_BINARY: ${{ runner.temp }}/binaries/internal-api-aws-unified-linux-amd64-musl
+          INFRAWEAVE_RUNNER_BINARY: ${{ runner.temp }}/binaries/terraform_runner-linux-amd64-musl
+          # A floci that serves cross-account calls (resource and key policies)
+          # runs the tests that need them: http_runner:: and the cross-account
+          # iam:: tests. Unset, they skip, as the pinned floci can't.
+          INFRAWEAVE_FLOCI_IMAGE: ${{ vars.INFRAWEAVE_FLOCI_IMAGE }}
 
       - name: Upload JUnit report
         if: ${{ !cancelled() }}
