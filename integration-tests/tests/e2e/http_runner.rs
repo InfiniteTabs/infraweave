@@ -16,7 +16,7 @@
 #[cfg(test)]
 mod http_runner_tests {
     use crate::harness::{
-        aws_harness_with_real_runners, published_modules, supports_real_runners, AwsHarness,
+        aws_harness_with_real_runners, published_modules, serves_cross_account_access, AwsHarness,
         SignedIn, REGION,
     };
     use env_common::interface::GenericCloudHandler;
@@ -35,7 +35,7 @@ mod http_runner_tests {
             println!("Skipping: the harness covers the AWS install only");
             return true;
         }
-        if !supports_real_runners() {
+        if !serves_cross_account_access() {
             println!(
                 "Skipping: the pinned floci can't serve the central tables to a workload \
                  account; set INFRAWEAVE_FLOCI_IMAGE to a floci that can"
