@@ -1,4 +1,4 @@
-.PHONY: integration-tests build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
+.PHONY: integration-tests aws-iam-tests build-images python-sdk-integration-test telemetry-integration-test # Always run, disregard if files have been updated or not
 
 generate-cli-docs:
 	@echo "Generating CLI documentation..."
@@ -50,6 +50,16 @@ aws-integration-tests:
 	INFRAWEAVE_DOWNLOAD_CACHE_DIR=$(DOWNLOAD_CACHE) \
 	TF_PLUGIN_CACHE_DIR=$(TF_PLUGIN_CACHE) \
 	cargo nextest run -p integration-tests -j $(JOBS) $(test) $(if $(test),--no-capture,)
+
+# InfraWeave's own Terraform (terraform/aws) installed into floci with IAM
+# enforcement on, and what its roles and policies allow. Needs Docker, OpenTofu
+# and DNS (floci's localhost.floci.io name). Also part of aws-integration-tests.
+aws-iam-tests:
+	@echo "Running IAM harness tests..."
+	@mkdir -p $(TF_PLUGIN_CACHE)
+	PROVIDER=aws \
+	TF_PLUGIN_CACHE_DIR=$(TF_PLUGIN_CACHE) \
+	cargo nextest run -p integration-tests -j $(JOBS) -E 'binary(e2e)'
 
 azure-integration-tests:
 	@echo "Running Azure integration tests..."

@@ -26,6 +26,21 @@ You can target a specific cloud provider by running
 - AWS: `make aws-integration-tests`
 - Azure: `make azure-integration-tests`
 
+### 🔐 IAM harness
+
+`make aws-iam-tests` installs InfraWeave's own AWS infrastructure
+([`terraform/aws`](../terraform/aws)) into floci with IAM enforcement on: an Organization with
+two workload accounts, the central module and a workload module in each. The `iam::` tests
+then follow the internal-api Lambda's credential chain through the real roles and check what
+they allow, for example that a session for workload account A can't read B's deployments or
+launch runners in B. One install serves all of a run's tests and takes about a minute.
+
+It needs OpenTofu on the PATH and DNS for `localhost.floci.io`, floci's name that resolves
+every subdomain to 127.0.0.1 (S3 Control puts the account id in front of the host). The
+Terraform roots are in [`tests/e2e/terraform/aws`](tests/e2e/terraform/aws); see
+[`tests/e2e/harness.rs`](tests/e2e/harness.rs) for how they are applied. The tests also run as part
+of `make aws-integration-tests`, and skip on Azure.
+
 ## 🔋 What is included?
 
 Tests include:
