@@ -94,8 +94,9 @@ jobs:
     with:
       version: ${{ needs.calculate-version.outputs.version }}
 
+  # The end-to-end tests run the binaries the build job made.
   e2e-test:
-    needs: [test]
+    needs: [build, test]
     permissions:
       contents: read
       packages: read
